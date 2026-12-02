@@ -458,11 +458,11 @@ function roomRecs(){const out=[];Object.keys(H).forEach(k=>{const b=BY[k.split("
 function band(t){if(!(t>1e12))return "";const d=new Date(t),h=d.getHours();return "日月火水木金土"[d.getDay()]+(h<12?"朝":h<16?"昼":h<19?"夕":"夜")}
 function admin(){const all=[];Object.keys(H).forEach(k=>H[k].forEach(h=>all.push({k,...h})));
  const by={};all.forEach(h=>{const x=by[h.w]||(by[h.w]={n:0,ok:0,kn:0,dg:0});x.n++;if(h.s==="ok")x.ok++;if(h.s==="kn")x.kn++;});Object.values(DGR).forEach(g=>{const x=by[g.w]||(by[g.w]={n:0,ok:0,kn:0,dg:0});x.dg++});
- const cityN={};VIS().forEach(b=>{const x=cityN[b.city]||(cityN[b.city]={n:0,t:0,go:0});x.n++;x.t+=b.nt;if(touched(b))x.go++});
+ const cityN={};B.forEach(b=>{const x=cityN[b.city]||(cityN[b.city]={n:0,t:0,go:0});x.n++;x.t+=b.nt;if(touched(b))x.go++});
  const bn=k=>{const b=BY[k.split("#")[0]];return b?b.name:k};
  const TT=teamToday();return `<div class="adm"><p class="lead">PCで開く管理者画面のイメージです（スマホでも見られます）。</p>
  <h3>今日の動き</h3>${TT.a.length?`<table><tr><th>名前</th><th>訪問</th><th>話せた</th><th>獲得</th><th>1時間あたり</th><th>最初</th><th>最後の記録</th></tr>${TT.a.map(x=>`<tr class="${x.idle>=60&&x.idle<600?"idle":""}"><td>${esc(x.w)}</td><td>${x.n}</td><td>${x.t}</td><td>${x.ok}</td><td>${x.rate.toFixed(1)}${TT.avg&&x.hr>=1&&x.rate<TT.avg*.7?" ↓":""}</td><td>${hm(x.a)}</td><td>${hm(x.z)}（${Math.floor(x.idle)}分前）</td></tr>`).join("")}</table><div class="small">平均 1時間あたり ${TT.avg?TT.avg.toFixed(1):"-"}件。↓＝平均の7割より下。赤＝最後の記録から60分以上。</div>`:'<p class="small">今日の記録はまだありません。</p>'}
- <div class="kpis"><div class="kpi"><div class="v">${VIS().length.toLocaleString()}</div><div class="l">対象物件</div></div><div class="kpi"><div class="v">${VIS().reduce((s,b)=>s+b.nt,0).toLocaleString()}</div><div class="l">対象棟数</div></div><div class="kpi"><div class="v">${B.filter(touched).length}</div><div class="l">訪問を始めた物件</div></div><div class="kpi"><div class="v">${all.filter(h=>h.s==="ok").length}</div><div class="l">契約</div></div></div>
+ <div class="kpis"><div class="kpi"><div class="v">${B.length.toLocaleString()}</div><div class="l">対象物件</div></div><div class="kpi"><div class="v">${B.reduce((s,b)=>s+b.nt,0).toLocaleString()}</div><div class="l">対象棟数</div></div><div class="kpi"><div class="v">${B.filter(touched).length}</div><div class="l">訪問を始めた物件</div></div><div class="kpi"><div class="v">${all.filter(h=>h.s==="ok").length}</div><div class="l">契約</div></div></div>
  <h3>物件一覧（PC向け）</h3>${(()=>{const A=st.adm||{},a=admRows(),pg=A.n||100;const cols=["市区町村","物件名","棟数","Dropbox","間取り","家賃万円","築年数","オートロック","訪問済み部屋","契約","最終訪問"];
  return `<div class="tbar"><select id="a_city"><option value="">市区町村：すべて</option>${CITIES.map(c=>`<option ${c===A.city?"selected":""}>${c}</option>`).join("")}</select>
  <select id="a_k">${[["","すべての物件"],["memo","メモあり"],["go","訪問中"],["p","一部だけDropbox"]].map(([k,l])=>`<option value="${k}" ${k===(A.k||"")?"selected":""}>${l}</option>`).join("")}</select>
@@ -478,7 +478,7 @@ function admin(){const all=[];Object.keys(H).forEach(k=>H[k].forEach(h=>all.push
  <label class="auto"><input type="checkbox" id="app" ${S.app?"checked":""}>Dropboxにある物件の訪問記録を、毎晩まとめてDropboxに追記する</label>
  <div class="tbar"><span class="small">今夜の追記待ち：<b>${q.length}物件</b></span>${q.length?'<button class="dl" id="showapp" style="background:var(--accent)">追記する内容を見る</button>':""}</div></div>`})()}
  <h3>区域別の成果</h3>${(()=>{const per=st.per||"all",mo=String(new Date().getMonth()+1).padStart(2,"0");const C={};
- VIS().forEach(b=>{const x=C[b.city]||(C[b.city]={n:0,t:0,go:0,v:0,kn:0,ok:0,ka:0});x.n++;x.t+=b.nt;if(touched(b))x.go++;
+ B.forEach(b=>{const x=C[b.city]||(C[b.city]={n:0,t:0,go:0,v:0,kn:0,ok:0,ka:0});x.n++;x.t+=b.nt;if(touched(b))x.go++;
   allRooms(b).forEach(k=>{const h=hist(k).filter(e=>per==="all"||e.d.startsWith(mo+"/"));if(!h.length)return;x.v++;const s=h[h.length-1].s;if(s==="kn")x.kn++;if(s==="ok")x.ok++;if(s==="ka")x.ka++})});
  const L2=Object.entries(C).sort((a,b)=>b[1].ok-a[1].ok||b[1].v-a[1].v||b[1].t-a[1].t),mx=Math.max(1,...L2.map(([,x])=>x.ok));
  const tot=L2.reduce((s,[,x])=>({v:s.v+x.v,ok:s.ok+x.ok}),{v:0,ok:0});

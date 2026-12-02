@@ -13,8 +13,15 @@ const cityFix=(c,a)=>{if(c&&!/\.txt$/.test(c))return c;const m=String(a||"").rep
 (window.DBX||[]).forEach(a=>B.push({id:a[0],city:cityFix(a[1],a[3]),name:a[2],addr:a[3],nt:1,tou:[""],kind:"d",note:"",lat:a[4],lng:a[5],no:a[6]||"",dm:a[7]||{},up:a[8]||"",dir:a[9]||""}));
 const META=window.META||{updated:"2026-11-15"};
 const BY={};B.forEach(b=>BY[b.id]=b);
+// URの物件（都市機構）は訪問禁止になったので、一覧・地図・近い順に出さない（2026-12-02）
+// 見分け方：KDDIのタイプが UR・URG、または名前・種別に「UR」「都市機構」がある。自社メモの「種別」に「UR」と書いても外れる
+// 記録はそのまま残すので、マイページの過去の記録からは開ける
+const UR_RE=/(?<![A-Z])UR(?![A-Z])|都市機構|都市再生機構/;
+const urTxt=s=>UR_RE.test(String(s||"").normalize("NFKC").toUpperCase());
+B.forEach(b=>{const w=b.web||{};b._ur=w.aut==="UR"||w.aut==="URG"||urTxt(b.name+" "+((b.dm||{}).shubetsu||""))});
+function isUR(b){if(b._ur)return true;const m=MM[b.id];return !!(m&&m.shubetsu&&urTxt(m.shubetsu))}
 // 市区町村の並び：大阪市の区 → 堺市の区 → ほかの市町村（あいうえお順）→ 不明。件数つき
-const CITY_N={};B.forEach(b=>CITY_N[b.city]=(CITY_N[b.city]||0)+1);
+const CITY_N={};B.filter(b=>!b._ur).forEach(b=>CITY_N[b.city]=(CITY_N[b.city]||0)+1);
 const cityRank=c=>/^大阪市/.test(c)?0:/^堺市/.test(c)?1:c==="市区町村が不明"?3:2;
 // 区はいつもの順（区のコード順）
 const WARD_ORDER={大阪:["北","都島","福島","此花","中央","西","港","大正","天王寺","浪速","西淀川","淀川","東淀川","東成","生野","旭","城東","鶴見","阿倍野","住之江","住吉","東住吉","平野","西成"],堺:["堺","中","東","西","南","北","美原"]};
@@ -33,7 +40,7 @@ const DGR=load("au_danger",{});
 let ROLE="own";
 const isPub=b=>b.kind==="d"||!!PUB[b.id];
 const memOf=b=>{const w=Object.assign({},b.web||{});delete w.src;return Object.assign(w,b.dm||{},MM[b.id]||{})};
-const VIS=()=>ROLE==="agency"?B.filter(isPub):B;
+const VIS=()=>B.filter(b=>!isUR(b)&&(ROLE!=="agency"||isPub(b)));
 const st={view:"map",v:"list",f:"all",q:"",city:"",b:null,t:0,mode:"list",room:null,pick:null,lim:50,near:false,pos:null,auto:true};
 Object.assign(st,load("au_view",{}));if(st.f==="part"||st.f==="chk")st.f="all";if(st.mg){st.adv=Object.assign({},st.adv||{},{mgs:st.mg==="fam"?["f2","f3"]:[st.mg]});st.mg=""}st.pos=null;st.near=false;
 const keep=()=>save("au_view",{estOn:st.estOn,src:st.src,f:st.f,city:st.city,auto:st.auto,view:st.view,base:st.base,mg:st.mg,lk:st.lk,adv:st.adv});
@@ -234,7 +241,7 @@ const ADV=()=>{const D=Object.assign({mgs:[],kosu:0,left:"",unk:true,trs:[],ty:"
 // まだ回っていない部屋：部屋を作った物件は部屋の数から、まだの物件は戸数から（全部まだ）
 function leftOf(b){const ks=allRooms(b);if(ks.length){const n=ks.filter(k=>!hist(k).length).length;return {n,all:ks.length,p:n/ks.length,est:false}}const k=kosuOf(b);return {n:k,all:k,p:1,est:true}}
 // auひかりのタイプで絞る
-const TYF=[["","指定なし",()=>true],["V","タイプV",t=>t==="V"||t==="VG"],["G","タイプG",t=>t==="G"||t==="VG"],["etc","UR・ギガ・その他",t=>["UR","URG","GIGA","RES","E"].includes(t)],["unk","分からない",t=>!t||t==="NONE"]];
+const TYF=[["","指定なし",()=>true],["V","タイプV",t=>t==="V"||t==="VG"],["G","タイプG",t=>t==="G"||t==="VG"],["etc","ギガ・その他",t=>["UR","URG","GIGA","RES","E"].includes(t)],["unk","分からない",t=>!t||t==="NONE"]];
 const LEFT=[["","指定なし",()=>true],["n10","10部屋以上",r=>r.n!=null&&r.n>=10],["n30","30部屋以上",r=>r.n!=null&&r.n>=30],["n50","50部屋以上",r=>r.n!=null&&r.n>=50],["n100","100部屋以上",r=>r.n!=null&&r.n>=100]];
 const kosuOf=b=>{const m=String(memOf(b).kosu||"").normalize("NFKC").match(/\d+/);return m?+m[0]:null};
 const advN=()=>{const D=ADV();return ((st.src||"t")!=="t"?1:0)+(st.f&&st.f!=="all"?1:0)+(D.mgs.length?1:0)+(st.lk?1:0)+(D.kosu?1:0)+(D.left?1:0)+(D.trs&&D.trs.length?1:0)+(D.ty?1:0)};

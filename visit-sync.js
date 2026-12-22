@@ -6,7 +6,7 @@
 (() => {
   // app.js の API_URL と同じ（変えるときは両方）
   const API_URL = 'https://script.google.com/macros/s/AKfycbzALOLUN8rAom2b6fXmlA0zV5raPXSY-KrRAtZnPNrxznetLprUi687Jy6v0dgKTxzz/exec';
-  const K = { pass: 'hkPass', name: 'hkName', admin: 'hkAdmin', cfg: 'hkCfg', area: 'hkArea', counter: 'hkQueue', state: 'hkVisitState', q: 'hkVisitQ' };
+  const K = { pass: 'hkPass', name: 'hkName', admin: 'hkAdmin', cfg: 'hkCfg', area: 'hkArea', counter: 'hkQueue', state: 'hkVisitState', q: 'hkVisitQ', mine: 'hkMine' };
   const get = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } };
   const set = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
   const home = () => { location.href = './'; };
@@ -72,9 +72,12 @@
     if (q.some(p => p.id === x.id)) return;
     q.push(Object.assign({ id: x.id, name: x.w, result: COUNT[x.s], ts: x.t, area: areaOf(), from: 'visit' }, x.s === 'ok' ? x.cust || {} : {}));
     set(K.counter, q);
+    // カウンターの「取り消し」が直前の1件を見つけられるように、今日の記録として残す（app.js の mine）
+    const p = q[q.length - 1], day = new Date().toDateString();
+    set(K.mine, get(K.mine, []).filter(m => new Date(m.ts).toDateString() === day).concat({ id: p.id, name: p.name, result: p.result, product: p.product || '', ts: p.ts }));
   }
   // 取り消し：まだ送っていなければ箱から外す（送ったあとの分は visitPush の del で Apps Script が消す）
-  const fromCounter = id => set(K.counter, get(K.counter, []).filter(p => p.id !== id));
+  const fromCounter = id => { set(K.counter, get(K.counter, []).filter(p => p.id !== id)); set(K.mine, get(K.mine, []).filter(m => m.id !== id)); };
   let cSending = false;
   function flushCounter() {
     const mine = get(K.counter, []).filter(p => p.from === 'visit');

@@ -3,7 +3,7 @@
 const API_URL = 'https://script.google.com/macros/s/AKfycbzALOLUN8rAom2b6fXmlA0zV5raPXSY-KrRAtZnPNrxznetLprUi687Jy6v0dgKTxzz/exec';
 
 // スマホに覚えておくもの（住宅設備アプリと同じ場所に入るので、名前の頭に hk を付けて分ける）
-const KEY = { pass: 'hkPass', name: 'hkName', queue: 'hkQueue', cfg: 'hkCfg', view: 'hkView', goal: 'hkGoal', admin: 'hkAdmin', area: 'hkArea', stats: 'hkStats', today: 'hkToday' };
+const KEY = { pass: 'hkPass', name: 'hkName', queue: 'hkQueue', cfg: 'hkCfg', view: 'hkView', goal: 'hkGoal', admin: 'hkAdmin', area: 'hkArea', stats: 'hkStats', today: 'hkToday', mine: 'hkMine', undos: 'hkUndos' };
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
@@ -129,7 +129,8 @@ function start() {
   go(VIEWS.some(x => x[0] === view) ? view : 'counter');
   flush();
   // ほかの画面の分も先に読んでおく（開いたときに待たせない）
-  setTimeout(() => { if (view !== 'cust') loadCust(); if (view !== 'rank' && view !== 'kpi') loadStats(); }, 2000);
+  setTimeout(() => { if (view !== 'cust') loadCust(); }, 300);
+  setTimeout(() => { if (view !== 'rank' && view !== 'kpi') loadStats(); }, 2000);
 }
 
 // ===== カウンター =====
@@ -177,6 +178,11 @@ function render() {
   queue.filter(q => q.name === me && sameDay(q.ts)).forEach(q => {
     counts[q.result] = (counts[q.result] || 0) + 1;
     if (q.product) prod[q.product] = (prod[q.product] || 0) + 1;
+  });
+  // 取り消した分は、サーバーから消える前でも引いておく
+  undos.filter(u => u.name === me && sameDay(u.ts) && !u.gone).forEach(u => {
+    counts[u.result] = Math.max(0, (counts[u.result] || 0) - 1);
+    if (u.product) prod[u.product] = Math.max(0, (prod[u.product] || 0) - 1);
   });
   document.querySelectorAll('[data-c]').forEach(s => s.textContent = counts[s.dataset.c] || 0);
   const face = FACE.reduce((s, r) => s + (counts[r] || 0), 0);
@@ -227,7 +233,7 @@ function record(result, extra, btn) {
   if (!myGoal()) { openGoal(true); return; }
   if (needArea()) return;
   queue.push(Object.assign({ id: Date.now() + '-' + Math.random().toString(36).slice(2, 8), name: me, result: result, ts: Date.now(), area: area }, extra));
-  saveQueue();
+  saveQueue(); addMine(queue[queue.length - 1]);
   $('msg').textContent = '記録しました：' + result + (extra && extra.product ? '（' + extra.product + '）' : '') + (area ? '・' + ((extra && extra.area) || area) : '');
   render();
   // 押したボタンを一瞬光らせる（前は画面全体を0.5秒止めていた）
@@ -238,20 +244,23 @@ function record(result, extra, btn) {
 
 // 未送信をまとめて送る。送れた分だけ消す（同じ記録は二重に入らない）
 function flush() {
-  if (sending || !queue.length) return;
+  if (sending) return;
+  if (undos.length) return flushUndo();
+  if (!queue.length) return;
   sending = true;
   const batch = queue.slice(0, 50);
+  inflight = batch.map(q => q.id);
   api('addRecords', batch).then(r => {
-    sending = false; recNo++;
+    sending = false; inflight = []; recNo++;
     // 送れた分は「送った数」に移す（数え直しを待つ間に数字が減って見えないように）
     batch.filter(q => r.ids.includes(q.id) && q.name === me && sameDay(q.ts)).forEach(q => addSent(q));
     queue = queue.filter(q => !r.ids.includes(q.id));
     saveQueue(); saveToday();
-    statsAt = 0; custAt = 0;
+    statsAt = 0; custAt = 0; if (batch.some(q => q.result === '獲得')) custNo++;
     render();
-    if (queue.length) flush();
+    if (queue.length || undos.length) flush();
     recountIf();
-  }, () => { sending = false; render(); if (navigator.onLine) setTimeout(flush, 5000); });
+  }, () => { sending = false; inflight = []; render(); if (navigator.onLine) setTimeout(flush, 5000); });
 }
 // recNo：送信・取り消しのたびに増やす。その前に頼んだ数え直しの返事は古いので使わない
 let recNo = 0, recount = false;
@@ -266,17 +275,54 @@ setInterval(flush, 20000);
 window.addEventListener('online', flush);
 window.addEventListener('offline', render);
 
+// ===== 取り消し =====
+// 押したらすぐ数を減らし、サーバーには裏で送る。どの記録かを ID で伝えるので、続けて記録しても別の分は消えない
+// mine：このスマホで今日記録した分（訪問の画面の分も。visit-sync.js も書く）、undos：まだ送っていない取り消し
+let undos = store.get(KEY.undos, []), inflight = [];
+const saveUndos = () => store.set(KEY.undos, undos);
+const getMine = () => store.get(KEY.mine, []).filter(m => sameDay(m.ts));
+function addMine(q) { store.set(KEY.mine, getMine().concat({ id: q.id, name: q.name, result: q.result, product: q.product || '', ts: q.ts })); }
+const dropMine = id => store.set(KEY.mine, getMine().filter(m => m.id !== id));
+
 $('undo').onclick = () => ask('直前の記録を取り消しますか？（獲得なら顧客進捗の行も消えます）').then(ok => {
   if (!ok) return;
-  const i = queue.map(q => q.name).lastIndexOf(me);
-  if (i >= 0) { queue.splice(i, 1); saveQueue(); render(); $('msg').textContent = '取り消しました（未送信の分）'; return; }
-  if (!navigator.onLine) { $('msg').textContent = '電波がない時は、送信済みの記録は取り消せません'; return; }
+  const isUndone = id => undos.some(u => u.id === id);
+  const q = queue.filter(x => x.name === me && !isUndone(x.id)).pop(), m = getMine().filter(x => x.name === me && !isUndone(x.id)).pop();
+  const u = q && (!m || q.ts >= m.ts) ? q : m;
+  if (!u) return undoOnServer();
+  dropMine(u.id);
+  // まだ送っていない分は、スマホの中で消すだけ。送っている途中の分は、届いた後にサーバーでも消す
+  if (q && q.id === u.id && !inflight.includes(u.id)) { queue = queue.filter(x => x.id !== u.id); saveQueue(); render(); $('msg').textContent = '取り消しました'; return; }
+  undos.push({ id: u.id, name: u.name, result: u.result, product: u.product || '', ts: u.ts }); saveUndos();
+  if (u.result === '獲得') { cust = cust.filter(c => c.id !== u.id); custNo++; }
+  render();
+  $('msg').textContent = '取り消しました' + (navigator.onLine ? '' : '（電波が戻ったら送ります）');
+  flush();
+});
+
+// ためた取り消しを1件ずつ送る。送れなければ残しておき、また送る
+function flushUndo() {
+  const u = undos[0];
+  // 記録を送れたか分からないまま取り消した分：もう送らない。届いていれば、この取り消しで消える
+  if (queue.some(q => q.id === u.id)) { queue = queue.filter(q => q.id !== u.id); saveQueue(); u.gone = true; saveUndos(); }
+  sending = true;
+  api('undoLast', u.name, u.id).then(c => {
+    sending = false; recNo++;
+    undos = undos.filter(x => x.id !== u.id); saveUndos();
+    if (u.name === me) { sent = c; saveToday(); }
+    statsAt = 0; custAt = 0; if (u.result === '獲得') custNo++;
+    render(); flush(); recountIf();
+  }, () => { sending = false; render(); if (navigator.onLine) setTimeout(flush, 5000); });
+}
+
+// このスマホに覚えがないとき（ほかのスマホで記録した分など）は、サーバーで直前の1件を探して消す。終わるまで次の記録は送らない
+function undoOnServer() {
+  if (!navigator.onLine) { $('msg').textContent = '電波がない時は、ほかのスマホの記録は取り消せません'; return; }
   if (sending) { $('msg').textContent = '送信中です。少し待ってからもう一度押してください'; return; }
-  // 画面は止めない。その間に押した記録はスマホにためて、取り消しが終わってから送る（新しい方を消さないため）
   const who = me, end = t => { sending = false; $('undo').disabled = false; $('msg').textContent = t; render(); flush(); recountIf(); };
   sending = true; $('undo').disabled = true; $('msg').textContent = '取り消しています…（続けて押せます）';
-  api('undoLast', who).then(c => { recNo++; if (who === me) { sent = c; saveToday(); } statsAt = 0; custAt = 0; end('取り消しました'); }, e => end('エラー: ' + e.message));
-});
+  api('undoLast', who).then(c => { recNo++; if (who === me) { sent = c; saveToday(); } statsAt = 0; custAt = 0; custNo++; end('取り消しました'); }, e => end('エラー: ' + e.message));
+}
 
 function setBusy(on, text) {
   busy = on;
@@ -370,7 +416,8 @@ function ask(text) {
 }
 
 // ===== 顧客進捗 =====
-let cust = [], custAt = 0, editing = null;
+// custNo：獲得・取り消し・保存のたびに増やす。その前に頼んだ一覧は古いので使わず、取り直す
+let cust = [], custAt = 0, custNo = 0, custBusy = false, editing = null;
 const CANCEL = ['エントリー前キャンセル', 'キャンセル依頼', 'キャンセル依頼済'];
 const isCancel = c => c.line === '申込取消' || CANCEL.includes(c.entry);
 const isOpen = c => !!c.done && !isCancel(c);
@@ -380,8 +427,15 @@ function loadCust(force) {
   if (!force && Date.now() - custAt < 60000) return drawCust();
   if (cust.length) drawCust();
   else $('custBody').innerHTML = '<div class="loading">読み込み中…</div>';
-  api('custList').then(r => { cust = r; custAt = Date.now(); drawCust(); },
-    e => { if (cust.length) { if (view === 'cust') toast(e.message); } else $('custBody').innerHTML = '<div class="empty">読み込めませんでした：' + esc(e.message) + '</div>'; });
+  if (custBusy) return; // もう読んでいる（同じ通信を重ねると、どちらも遅くなる）
+  custBusy = true;
+  const no = custNo, show = r => { if (JSON.stringify(r) === JSON.stringify(cust) && custAt) return; cust = r; drawCust(); };
+  // 初めてのときは、サーバーの控えを先に出してから最新を取る
+  (cust.length ? Promise.resolve() : api('custList', true).then(r => { if (r && r.length && no === custNo) show(r); })).then(() => api('custList')).then(r => {
+    custBusy = false;
+    if (no !== custNo) { custAt = 0; loadCust(); return; }
+    show(r); custAt = Date.now();
+  }, e => { custBusy = false; if (cust.length) { if (view === 'cust') toast(e.message); } else $('custBody').innerHTML = '<div class="empty">読み込めませんでした：' + esc(e.message) + '</div>'; });
 }
 
 let filled = false;
@@ -459,8 +513,10 @@ $('cbOk').onclick = () => {
   if (EDIT.every(k => (u[k] || '') === (c[k] || ''))) { $('custBox').classList.remove('open'); return; }
   $('cbOk').disabled = true; $('cbErr').textContent = '保存中…';
   api('custUpdate', u).then(r => {
-    const i = cust.indexOf(c);
+    // 開いている間に一覧が新しくなっていても見つかるように、ID でも探す
+    const i = cust.findIndex(x => x === c || (c.id && x.id === c.id && x.area === c.area));
     if (i >= 0) cust[i] = r;
+    custNo++;
     statsAt = 0;
     $('custBox').classList.remove('open');
     drawCust();

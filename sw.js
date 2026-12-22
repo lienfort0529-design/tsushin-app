@@ -1,7 +1,7 @@
 // アプリの画面をスマホに保存して、電波が弱くても開けるようにする（住宅設備アプリと同じ作り）。
 // 画面は保存したものをすぐ出し、裏で新しいものに入れ替える（次に開いたときに反映）。データ（Apps Script）は保存しない
 // 画面を直したら CACHE の番号を必ず上げる（上げると全部をそろえて取り直す）
-const CACHE = 'tsushin-v13';
+const CACHE = 'tsushin-v14';
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'logo-mark.png', 'logo-text.png',
   'visit.html', 'visit.css', 'visit.js', 'visit-sync.js', 'calc.html', 'calc.css', 'calc.js'];
 

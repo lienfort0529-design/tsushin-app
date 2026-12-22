@@ -793,8 +793,9 @@ function dayOf_(t) {
   return Utilities.parseDate(Utilities.formatDate(t, TZ, 'yyyy/MM/dd'), TZ, 'yyyy/MM/dd'); // 日本時間の0時
 }
 
+// 日本時間の yyyy-MM-dd。Utilities.formatDate は1回ごとに遅く、活動ログ全部で4秒以上かかるので使わない（日本は夏時間がないので＋9時間でよい）
 function dateKey_(d) {
-  return Utilities.formatDate(new Date(d), TZ, 'yyyy-MM-dd');
+  return new Date((new Date(d).getTime() || 0) + 9 * 3600000).toISOString().slice(0, 10);
 }
 
 // ===== 通信インフラアプリ（GitHub Pages）から呼ぶ API =====

@@ -24,7 +24,7 @@ var book = { getSheetByName: n => sheets[n] || null, insertSheet: n => sheets[n]
 var SpreadsheetApp = { flush() {}, openById: () => book };
 var PropertiesService = { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) };
 var LockService = { getScriptLock: () => ({ waitLock() { locked = true; }, releaseLock() { locked = false; } }) };
-var CacheService = { getScriptCache: () => ({ put() {}, get: () => null }) };
+var CacheService = { getScriptCache: () => ({ put() {}, remove() {}, get: () => null }) };
 var Logger = { log: x => logs.push(x) };
 var console = { log: x => logs.push(x), error: x => logs.push(x) };
 var ContentService = { MimeType: { JSON: 1 }, createTextOutput: t => ({ text: t, setMimeType() { return this; } }) };
@@ -199,7 +199,7 @@ test('速さ：獲得と取り消しで、本体を開くのは1回・活動ロ�
 test('訪問の一時保存：2回目は保存から・こわれていたらシートから・圧縮できなくても返事する', () => {
   const f = [visitSheet_, CacheService.getScriptCache], keep = {}; let reads = 0;
   visitSheet_ = () => { reads++; return new Sheet([Array(10).fill('h')]); };
-  CacheService.getScriptCache = () => ({ get: k => keep[k] || null, put: (k, v) => { keep[k] = v; } });
+  CacheService.getScriptCache = () => ({ get: k => keep[k] || null, put: (k, v) => { keep[k] = v; }, remove: k => { delete keep[k]; } });
   Object.assign(Utilities, { newBlob: s => s, gzip: s => ({ getBytes: () => s }), base64Encode: s => 'z' + s, base64Decode: s => s.slice(1), ungzip: s => ({ getDataAsString: () => s }) });
   try {
     keep.visitVer = 'v'; const a = visitPull(), n1 = reads; eq(visitPull(), a, '同じ中身'); eq(reads, n1, '2回目はシートを読まない');
@@ -210,7 +210,7 @@ test('訪問の一時保存：2回目は保存から・こわれていたらシ�
 test('訪問の版：同じなら送り直さない・ほかの人が書いたら全部返す', () => {
   const f = [visitSheet_, visitUpsert_, CacheService.getScriptCache], keep = {};
   const s = new Sheet([Array(10).fill('h')]); visitSheet_ = () => s; visitUpsert_ = () => () => {};
-  CacheService.getScriptCache = () => ({ get: k => keep[k] || null, put: (k, v) => { keep[k] = v; } });
+  CacheService.getScriptCache = () => ({ get: k => keep[k] || null, put: (k, v) => { keep[k] = v; }, remove: k => { delete keep[k]; } });
   try {
     const a = visitPull(''); eq(!!a.ver && Array.isArray(a.recs), true, '初めは全部');
     eq(visitPull(a.ver), { ver: a.ver, same: true }, '同じ版');
@@ -227,6 +227,31 @@ test('今日の分の読み方：後ろだけ・今日の分が多い日や前�
   add(1500, today); eq(getToday('見本 二郎')['不在'], 1505, '1000件を超えた日');
   L.rows.length = 1; add(1500, old); add(30, today); add(20, old); add(990, today); eq(getToday('見本 二郎')['不在'], 1020, '混ざった日');
   undoLast('見本 二郎'); eq([L.rows.length, getToday('見本 二郎')['不在']], [2540, 1019], '取り消しは最後の1行だけ');
+});
+test('顧客進捗の控え：なければ null・獲得・更新・取り消しが反映され、シートの一覧と同じ', () => {
+  const f = CacheService.getScriptCache, keep = {}, by = l => l.slice().sort((a, b) => a.id < b.id ? -1 : 1);
+  CacheService.getScriptCache = () => ({ get: k => keep[k] || null, put: (k, v) => { keep[k] = v; }, remove: k => { delete keep[k]; } });
+  Object.assign(Utilities, { newBlob: s => s, gzip: s => ({ getBytes: () => s }), base64Encode: s => 'z' + s, base64Decode: s => s.slice(1), ungzip: s => ({ getDataAsString: () => s }) });
+  const same = m => { const q = by(custList(true)); eq(q.map(c => Object.assign({}, c, { row: 0 })), by(custList()).map(c => Object.assign({}, c, { row: 0 })), m); };
+  try {
+    eq(custList(true), null, 'まだない'); addRecords([rec('a', '見本 一郎')]); eq(custList(true), null, '控えがなければ作らない');
+    custList(); addRecords([rec('b', '見本 四郎', { area: '名古屋', customer: 'テスト' }), rec('c', '見本 一郎')]); eq(custList(true).length, 3, '獲得'); same('獲得の中身');
+    const b = custList(true).find(c => c.id === 'b'); custUpdate(Object.assign({}, b, { memo: 'メモ' })); eq(custList(true).find(c => c.id === 'b').memo, 'メモ', '更新'); same('更新の中身');
+    undoLast('見本 一郎'); eq(custList(true).map(c => c.id).sort(), ['a', 'b'], '取り消し'); same('取り消しの中身');
+    keep.cust = 'こわれた'; eq(custList(true), null, 'こわれた控え'); addRecords([rec('d', '見本 一郎')]); eq(custList().length, 3, 'こわれていても記録できる');
+    Utilities.gzip = () => { throw new Error('x'); }; custList(); eq(custList(true), null, '入れられないときは古い控えを残さない');
+  } finally { CacheService.getScriptCache = f; ['newBlob', 'gzip', 'base64Encode', 'base64Decode', 'ungzip'].forEach(k => delete Utilities[k]); }
+});
+test('取り消し：ID で指した1件だけ・二度送っても1件・ほかの人の分は消さない・開くファイルは1つ', () => {
+  addRecords([rec('a', '見本 一郎'), rec('b', '見本 四郎', { area: '名古屋' }), rec('c', '見本 一郎', { result: '不在' })]); sent = [];
+  const L = () => sheets['活動ログ'].rows.slice(1).map(r => r[4]), f = appSheet_, seen = []; appSheet_ = (ar, ss) => { seen.push(ar); return f(ar, ss); };
+  try {
+    eq(undoLast('見本 一郎', 'b')['獲得'], 1, 'ほかの人の ID'); eq([L(), sent.length], [['a', 'b', 'c'], 0], '消えない');
+    const r = undoLast('見本 一郎', 'a'); eq([r['獲得'], r['不在'], L()], [0, 1, ['b', 'c']], '後ろの記録は残る');
+    undoLast('見本 一郎', 'a'); eq([L(), sent.length, sheets['顧客進捗（大阪）'].rows.length], [['b', 'c'], 1, 1], '二度目は何もしない');
+    seen.length = 0; undoLast('見本 四郎', 'b'); eq([seen, sheets['顧客進捗（名古屋）'].rows.length], [['名古屋'], 1], '記録したエリアだけ開く');
+    undoLast('見本 一郎'); eq(L(), [], 'ID がなければ直前の1件');
+  } finally { appSheet_ = f; }
 });
 test('自動実行は2つだけ', () => { lineTriggers(); lineTriggers(); eq(triggers.map(t => [t.fn, t.hour]), [['lineTomorrow', 18], ['lineToday', 7]], '時刻'); });
 print(ng ? 'NG ' + ng + '件' : 'OK（' + n + '個）');

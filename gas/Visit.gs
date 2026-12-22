@@ -58,11 +58,8 @@ function visitClear_() {
 function visitPull(have) {
   const ver = visitVer_() || visitClear_(); // 版は読む前に決める（読んでいる間に書かれたら、次に取り直される）
   if (have && have === ver) return { ver: ver, same: true };
-  const cache = CacheService.getScriptCache(), k = 'visit_' + ver, hit = cache.get(k);
-  if (hit) {
-    try { return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(hit), 'application/x-gzip')).getDataAsString()); }
-    catch (e) { console.error('訪問の一時保存を読めない：' + e.message); } // シートから読み直す
-  }
+  const hit = cacheGet_('visit_' + ver);
+  if (hit) return hit;
   const ss = ss_(), out = { ver: ver, recs: [], lays: {}, memos: {}, danger: {}, favs: {}, routes: {} };
   visitRows_(visitSheet_(ss, VISIT_LOG_SHEET, VISIT_LOG_HEAD), VISIT_LOG_HEAD.length).forEach(v => {
     if (!(v[0] instanceof Date) || v[9] !== '') return;
@@ -82,11 +79,7 @@ function visitPull(have) {
     const ids = json_(v[1]);
     if (v[0] && Array.isArray(ids)) out.routes[String(v[0])] = { d: String(v[3]), ids: ids };
   });
-  // 一時保存は1件100KBまで。そのままだと200KBを超えて保存できないので、圧縮して入れる（保存できなくても返事はする）
-  try {
-    const z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(out), 'application/json')).getBytes());
-    if (z.length < 95000) cache.put(k, z, 300);
-  } catch (e) { console.error('訪問の一時保存：' + e.message); }
+  cachePut_('visit_' + ver, out, 300);
   return out;
 }
 
@@ -220,6 +213,7 @@ function visitUndoCounter_(ss, id, name) {
       const j = ids.lastIndexOf(id);
       if (j >= 0) a.deleteRow(j + 2);
     });
+    if (rows[i][3] === '獲得') custPatch_(list => list.filter(c => c.id !== id));
     clearStats_();
     return [rows[i]];
   }

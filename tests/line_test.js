@@ -21,7 +21,7 @@ class Sheet {
   }
 }
 var book = { getSheetByName: n => sheets[n] || null, insertSheet: n => sheets[n] = new Sheet([]) };
-var SpreadsheetApp = { openById: () => book };
+var SpreadsheetApp = { flush() {}, openById: () => book };
 var PropertiesService = { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) };
 var LockService = { getScriptLock: () => ({ waitLock() { locked = true; }, releaseLock() { locked = false; } }) };
 var CacheService = { getScriptCache: () => ({ put() {}, get: () => null }) };
@@ -168,6 +168,20 @@ test('空の知らせ（LINEの検証）・こわれた中身でも落ちない'
 test('今までの API はそのまま', () => {
   eq(JSON.parse(doPost({ parameter: {}, postData: { contents: '{"pass":"no"}' } }).text), { auth: true }, '合言葉ちがい');
   eq(JSON.parse(doPost({ parameter: {}, postData: { contents: JSON.stringify({ pass: 'p', fn: 'addRecords', args: [[rec('z', '見本 一郎', { result: '不在' })]] }) } }).text), { result: { ids: ['z'] } }, '記録');
+});
+test('日付の変換：Google の関数を使わない（1行ずつ呼ぶと何秒もかかる）・日本時間の0時で変わる', () => {
+  const f = Utilities.formatDate; Utilities.formatDate = () => { throw new Error('呼んだ'); };
+  try {
+    eq(['2026-12-21T14:59:59Z', '2026-12-21T15:00:00Z', '2026-12-31T15:00:00Z'].map(s => dateKey_(new Date(s))), ['2026-12-21', '2026-12-22', '2027-01-01'], '日付');
+    eq(dateKey_(''), '1970-01-01', '空でも落ちない');
+  } finally { Utilities.formatDate = f; }
+});
+test('訪問の送信：全データの読み直しは、書き込みを終えてロックを外した後', () => {
+  const f = [visitSheet_, visitUpsert_, visitPull, visitClear_, SpreadsheetApp.flush], none = new Sheet([Array(10).fill('h')]), log = [];
+  visitSheet_ = () => none; visitUpsert_ = () => () => {}; visitClear_ = () => {};
+  SpreadsheetApp.flush = () => log.push('flush ' + locked); visitPull = () => { log.push('pull ' + locked); return { a: 1 }; };
+  try { eq(visitPush([]), { ids: [], data: { a: 1 } }, '返事'); eq(log, ['flush true', 'pull false'], '順番'); }
+  finally { [visitSheet_, visitUpsert_, visitPull, visitClear_, SpreadsheetApp.flush] = f; }
 });
 test('自動実行は2つだけ', () => { lineTriggers(); lineTriggers(); eq(triggers.map(t => [t.fn, t.hour]), [['lineTomorrow', 18], ['lineToday', 7]], '時刻'); });
 print(ng ? 'NG ' + ng + '件' : 'OK（' + n + '個）');

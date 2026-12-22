@@ -667,10 +667,10 @@ function opened_(name, start, end, product) {
 
 // ===== カウンターアプリ =====
 
+// 前のカウンター画面はやめた（2026-12-22）。開いた人には新しいアプリの場所だけを出す。
+// ここでは HtmlService の画面を出さないこと（画面を足すときは作者に相談）
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('index')
-    .setTitle('光回線カウンター')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
+  return ContentService.createTextOutput('このカウンターは新しいアプリに変わりました。\nこちらを開いてください：\nhttps://lienfort0529-design.github.io/tsushin-app/');
 }
 
 function ss_() {
@@ -694,6 +694,7 @@ function products_(ss) {
 // 日時は押した時刻。同じ id は二重に入れない。「獲得」は申込一覧にも1行足す（申込日・お客様名・商材はアプリで入力した分）
 function addRecords(items) {
   const lock = LockService.getScriptLock();
+  let added = [];
   lock.waitLock(20000);
   try {
     const ss = ss_(), log = ss.getSheetByName(LOG_SHEET), last = log.getLastRow();
@@ -713,10 +714,12 @@ function addRecords(items) {
       a.getRange(lastFilled_(a) + 1, 1, apps[n].length, APP_HEAD.length).setValues(apps[n]);
     });
     if (rows.length) clearStats_();
-    return { ids: items.map(it => it.id) };
+    added = rows;
   } finally {
     lock.releaseLock();
   }
+  lineWon_(added); // 獲得を LINE に知らせる（Line.gs。送れなくても記録は成功のまま）
+  return { ids: items.map(it => it.id) };
 }
 
 // 直前の自分の記録を1件取り消す（今日の分のみ）。「獲得」なら申込一覧の行も消す
@@ -800,6 +803,7 @@ const API = {
 const ADMIN_FNS = ['adminCheck', 'custUpdate', 'memberList', 'memberSave', 'goalsGet', 'goalsSave', 'todayBoard'];
 
 function doPost(e) {
+  if (e.parameter && e.parameter.line) return lineHook_(e); // LINE から（Line.gs）
   let out;
   try {
     const q = JSON.parse(e.postData.contents);

@@ -55,6 +55,7 @@
 ### LINE通知（`gas/Line.gs`、2026-12-22〜）
 
 - 獲得したとき（`addRecords` の最後、ロックの外）と、ジャンパ工事予定日の前日18時ごろ・当日7時ごろ（トリガー `lineTomorrow`・`lineToday`。`lineTriggers` で入れる）に、担当者へのメンション付きで LINE グループに送る
+- 獲得の通知には、同じエリアの「今日の目標まであと何件」を付ける（`lineBoard_`。その日に目標か記録がある人だけ）。獲得を取り消したとき（`undoLast`・`visitPush` の `del`）も流す
 - 「LINE名簿」シート（A名前 B LINEのユーザーID C登録日時）：グループで「登録 名前」と送ると入る。いない人は名前だけ出す
 - スクリプト プロパティ：`LINE_TOKEN`・`LINE_HOOK_KEY`・`LINE_GROUP_ID`・`LINE_OFF`（入れると止まる）。値はどこにも書かない
 - テスト（Mac）：`/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc tests/line_test.js`
@@ -128,3 +129,4 @@ lien-okado の作業は次のとおり：
 - 2026-12-02：URの物件（都市機構）を訪問の一覧から外す（訪問禁止のため）
 - 2026-12-22：前の Apps Script 版カウンターの画面をやめ、新しいアプリの案内だけにする
 - 2026-12-22：LINE通知（獲得・工事日）を追加
+- 2026-12-22：LINE の獲得の通知に「今日の目標まで」の一覧と、取り消しの通知を足す

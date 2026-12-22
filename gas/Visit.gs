@@ -88,7 +88,8 @@ function visitPull() {
 // 返すもの：{ids: 受け取った id, data: visitPull() と同じもの}
 function visitPush(ops) {
   if (!Array.isArray(ops)) throw new Error('送るものがありません');
-  const lock = LockService.getScriptLock();
+  const lock = LockService.getScriptLock(), undone = [];
+  let out;
   lock.waitLock(20000);
   try {
     const ss = ss_(), done = [];
@@ -112,7 +113,7 @@ function visitPush(ops) {
           const i = logRows.findIndex(v => String(v[8]) === String(o.rid) && String(v[2]) === name && v[9] === '');
           if (i >= 0) log.getRange(i + 2, 10).setValue(new Date());
         }
-        visitUndoCounter_(ss, String(o.rid), name);
+        undone.push(...visitUndoCounter_(ss, String(o.rid), name));
       } else if (o.op === 'lay') {
         if (TOU_KEY_RE.test(o.key)) upsert(VISIT_LAY_SHEET, VISIT_LAY_HEAD, o.key, o.lay == null ? null : JSON.stringify(o.lay), ts, name);
       } else if (o.op === 'memo') {
@@ -130,10 +131,12 @@ function visitPush(ops) {
     });
     if (add.length) log.getRange(log.getLastRow() + 1, 1, add.length, VISIT_LOG_HEAD.length).setValues(add);
     visitClear_();
-    return { ids: done, data: visitPull() };
+    out = { ids: done, data: visitPull() };
   } finally {
     lock.releaseLock();
   }
+  lineWon_(undone, true); // 獲得の取り消しも LINE に知らせる（Line.gs）
+  return out;
 }
 
 // 部屋の形・自社メモを1行ずつ置き換える（A列がキー）。シートの更新日時の方が新しければ何もしない
@@ -185,10 +188,10 @@ function visitData(have) {
 }
 
 // 訪問の記録を取り消したら、カウンター（活動ログ）に同じ ID で入っている1件も消す（獲得なら顧客進捗の行も）。
-// undoLast と同じやり方。自分の記録だけ
+// undoLast と同じやり方。自分の記録だけ。消した活動ログの行を返す
 function visitUndoCounter_(ss, id, name) {
   const log = ss.getSheetByName(LOG_SHEET);
-  if (!log) return;
+  if (!log) return [];
   const { rows, offset } = recent_(log);
   for (let i = rows.length - 1; i >= 0; i--) {
     if (String(rows[i][4]) !== id || rows[i][2] !== name) continue;
@@ -200,8 +203,9 @@ function visitUndoCounter_(ss, id, name) {
       if (j >= 0) a.deleteRow(j + 2);
     });
     clearStats_();
-    return;
+    return [rows[i]];
   }
+  return [];
 }
 
 // 直してほしいことを「直してほしい」シートに1行足す（同じ ID は入れない）

@@ -718,8 +718,9 @@ function addRecords(items) {
     });
     if (rows.length) log.getRange(last + 1, 1, rows.length, 7).setValues(rows);
     Object.keys(apps).forEach(n => {
-      const a = appSheet_(AREAS[APP_SHEETS.indexOf(n)], ss);
-      a.getRange(lastFilled_(a) + 1, 1, apps[n].length, APP_HEAD.length).setValues(apps[n]);
+      const ar = AREAS[APP_SHEETS.indexOf(n)], a = appSheet_(ar, ss), at = lastFilled_(a) + 1;
+      a.getRange(at, 1, apps[n].length, APP_HEAD.length).setValues(apps[n]);
+      custPatch_(list => list.concat(apps[n].map((v, i) => custRow_(v, at + i, ar))));
     });
     SpreadsheetApp.flush(); // ロックを外す前に書き終える
     if (rows.length) clearStats_();
@@ -732,7 +733,8 @@ function addRecords(items) {
 }
 
 // 直前の自分の記録を1件取り消す（今日の分のみ）。「獲得」なら申込一覧の行も消す
-function undoLast(name) {
+// id があれば、その記録だけを消す（なければ何も消さない。何度送っても二重に消えない）
+function undoLast(name, id) {
   const lock = LockService.getScriptLock();
   let ss, undone = [], rest = null;
   lock.waitLock(10000);
@@ -742,15 +744,17 @@ function undoLast(name) {
     const { rows, offset } = todayRows_(log), today = dateKey_(new Date());
     rest = rows;
     for (let i = rows.length - 1; i >= 0; i--) {
-      if (rows[i][2] !== name || dateKey_(rows[i][1]) !== today) continue;
+      if (rows[i][2] !== name || (id ? String(rows[i][4]) !== String(id) : dateKey_(rows[i][1]) !== today)) continue;
       log.deleteRow(offset + i);
-      // 獲得なら、どちらのエリアのシートでも ID が同じ行を消す
-      if (rows[i][3] === '獲得') AREAS.forEach(ar => {
+      // 獲得なら、顧客進捗の ID が同じ行を消す。記録したエリアから探し、見つかったらほかのファイルは開かない
+      if (rows[i][3] === '獲得') AREAS.slice().sort((x, y) => (y === rows[i][6]) - (x === rows[i][6])).some(ar => {
         const a = appSheet_(ar, ss), n = a ? lastFilled_(a) : 0;
         const ids = n > 1 ? a.getRange(2, APP_HEAD.length, n - 1, 1).getValues().flat() : [];
         const j = ids.lastIndexOf(rows[i][4]);
         if (j >= 0) a.deleteRow(j + 2);
+        return j >= 0;
       });
+      if (rows[i][3] === '獲得') custPatch_(list => list.filter(c => c.id !== String(rows[i][4])));
       clearStats_();
       undone = [rows[i]];
       rest = rows.filter((r, k) => k !== i);
@@ -818,8 +822,8 @@ function dateKey_(d) {
 // アプリは このWebアプリのURL に POST する（text/plain の JSON：{fn, args, pass}）。
 // 合言葉（スクリプト プロパティ PASS）が合うときだけ、下の API の関数を呼ぶ
 const API = {
-  appConfig: () => appConfig(), addRecords: items => addRecords(items), undoLast: name => undoLast(name), getToday: name => getToday(name),
-  custList: () => custList(), custUpdate: u => custUpdate(u), stats: () => stats(), statsRange: (st, en) => statsRange(st, en), setDayGoal: g => setDayGoal(g),
+  appConfig: () => appConfig(), addRecords: items => addRecords(items), undoLast: (name, id) => undoLast(name, id), getToday: name => getToday(name),
+  custList: quick => custList(quick), custUpdate: u => custUpdate(u), stats: () => stats(), statsRange: (st, en) => statsRange(st, en), setDayGoal: g => setDayGoal(g),
   adminCheck: () => true, memberList: () => memberList(), memberSave: u => memberSave(u), goalsGet: () => goalsGet(), goalsSave: g => goalsSave(g), todayBoard: () => todayBoard(),
   // 訪問（Visit.gs）
   visitPull: have => visitPull(have), visitPush: (ops, have) => visitPush(ops, have), visitData: have => visitData(have),
@@ -836,7 +840,11 @@ function doPost(e) {
     if (!want || q.pass !== want) out = { auth: true };
     else if (!API[q.fn]) out = { error: '使えない操作です：' + q.fn };
     else if (ADMIN_FNS.includes(q.fn) && !isAdmin_(q.admin)) out = { adminAuth: true };
-    else out = { result: API[q.fn].apply(null, q.args || []) };
+    else {
+      const t = Date.now();
+      out = { result: API[q.fn].apply(null, q.args || []) };
+      console.log(q.fn + ' ' + (Date.now() - t) + 'ms'); // 実行記録で、どの操作が遅いか見るため（中身は書かない）
+    }
   } catch (err) {
     out = { error: err.message };
   }
@@ -867,13 +875,38 @@ function custRow_(v, row, area) {
 }
 
 // 顧客進捗の全部（エリアのシート2枚。area にエリア、row はそのシートの行。新しい順はアプリで並べる）
-function custList() {
-  const ss = ss_(), out = [];
+// quick なら控え（一時保存）だけをすぐ返す。なければ null。エリアのファイルを全部開くと数秒かかるため、画面は控えを先に出してから最新を取る
+function custList(quick) {
+  if (quick) return cacheGet_('cust');
+  const out = [];
   AREAS.forEach(ar => {
-    const a = appSheet_(ar, ss), n = a ? lastFilled_(a) : 0;
+    const a = appSheet_(ar), n = a ? lastFilled_(a) : 0;
     if (n > 1) a.getRange(2, 1, n - 1, APP_HEAD.length).getValues().forEach((v, i) => out.push(custRow_(v, i + 2, ar)));
   });
+  cachePut_('cust', out, 21600);
   return out;
+}
+
+// 記録・取り消し・更新を、控えにも反映する（控えがなければ何もしない。失敗しても元の操作は成功のまま）
+function custPatch_(fn) {
+  try { const list = cacheGet_('cust'); if (list) cachePut_('cust', fn(list), 21600); }
+  catch (e) { console.error('顧客進捗の控え：' + e.message); }
+}
+
+// 一時保存は1件100KBまでなので、圧縮して入れる。読めない・入らないときは控えなしとして続ける
+function cacheGet_(k) {
+  const hit = CacheService.getScriptCache().get(k);
+  if (!hit) return null;
+  try { return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(hit), 'application/x-gzip')).getDataAsString()); }
+  catch (e) { console.error('一時保存を読めない（' + k + '）：' + e.message); return null; }
+}
+function cachePut_(k, x, sec) {
+  const cache = CacheService.getScriptCache();
+  try {
+    const z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(x), 'application/json')).getBytes());
+    if (z.length < 95000) return cache.put(k, z, sec);
+  } catch (e) { console.error('一時保存（' + k + '）：' + e.message); }
+  cache.remove(k); // 古い控えを残さない
 }
 
 // 1件の G〜N を書き換える。u: {row, id, date, customer, entry, entryDate, ...}
@@ -906,7 +939,9 @@ function custUpdate(u) {
     });
     a.getRange(i + 2, 7, 1, CUST_EDIT.length).setValues([vals]);
     clearStats_();
-    return custRow_(a.getRange(i + 2, 1, 1, APP_HEAD.length).getValues()[0], i + 2, area);
+    const now = custRow_(a.getRange(i + 2, 1, 1, APP_HEAD.length).getValues()[0], i + 2, area);
+    custPatch_(list => list.map(c => c.area === area && (now.id ? c.id === now.id : c.row === now.row && c.date === now.date && c.customer === now.customer) ? now : c));
+    return now;
   } finally {
     lock.releaseLock();
   }

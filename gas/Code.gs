@@ -699,11 +699,14 @@ function products_(ss) {
 // 日時は押した時刻。同じ id は二重に入れない。「獲得」は申込一覧にも1行足す（申込日・お客様名・商材はアプリで入力した分）
 function addRecords(items) {
   const lock = LockService.getScriptLock();
-  let added = [];
+  let ss, added = [], old = null;
   lock.waitLock(20000);
   try {
-    const ss = ss_(), log = ss.getSheetByName(LOG_SHEET), last = log.getLastRow();
-    const seen = new Set(last > 1 ? log.getRange(Math.max(2, last - 1999), 5, Math.min(2000, last - 1), 1).getValues().flat() : []);
+    ss = ss_();
+    const log = ss.getSheetByName(LOG_SHEET), last = log.getLastRow();
+    // 獲得があるときは、LINE の件数にも使うので全部の列を読む（読むのを1回で済ませる）
+    if (items.some(it => it.result === '獲得')) old = todayRows_(log, 2000).rows;
+    const seen = new Set(old ? old.map(r => r[4]) : last > 1 ? log.getRange(Math.max(2, last - 1999), 5, Math.min(2000, last - 1), 1).getValues().flat() : []);
     const rows = [], apps = {};
     items.forEach(it => {
       if (seen.has(it.id) || !RESULTS.includes(it.result) || !it.name) return; // 送信済み・不正な分は入れない
@@ -718,23 +721,26 @@ function addRecords(items) {
       const a = appSheet_(AREAS[APP_SHEETS.indexOf(n)], ss);
       a.getRange(lastFilled_(a) + 1, 1, apps[n].length, APP_HEAD.length).setValues(apps[n]);
     });
+    SpreadsheetApp.flush(); // ロックを外す前に書き終える
     if (rows.length) clearStats_();
     added = rows;
   } finally {
     lock.releaseLock();
   }
-  lineWon_(added); // 獲得を LINE に知らせる（Line.gs。送れなくても記録は成功のまま）
+  lineWon_(added, false, ss, old && old.concat(added)); // 獲得を LINE に知らせる（Line.gs。送れなくても記録は成功のまま）
   return { ids: items.map(it => it.id) };
 }
 
 // 直前の自分の記録を1件取り消す（今日の分のみ）。「獲得」なら申込一覧の行も消す
 function undoLast(name) {
   const lock = LockService.getScriptLock();
-  let undone = [];
+  let ss, undone = [], rest = null;
   lock.waitLock(10000);
   try {
-    const ss = ss_(), log = ss.getSheetByName(LOG_SHEET);
-    const { rows, offset } = recent_(log), today = dateKey_(new Date());
+    ss = ss_();
+    const log = ss.getSheetByName(LOG_SHEET);
+    const { rows, offset } = todayRows_(log), today = dateKey_(new Date());
+    rest = rows;
     for (let i = rows.length - 1; i >= 0; i--) {
       if (rows[i][2] !== name || dateKey_(rows[i][1]) !== today) continue;
       log.deleteRow(offset + i);
@@ -747,19 +753,22 @@ function undoLast(name) {
       });
       clearStats_();
       undone = [rows[i]];
+      rest = rows.filter((r, k) => k !== i);
+      SpreadsheetApp.flush();
       break;
     }
   } finally {
     lock.releaseLock();
   }
-  lineWon_(undone, true); // 獲得の取り消しも LINE に知らせる
-  return getToday(name);
+  lineWon_(undone, true, ss, rest); // 獲得の取り消しも LINE に知らせる
+  return getToday(name, ss, rest);
 }
 
 // 今日の数。結果ごとの件数と、products に商材ごとの獲得数
-function getToday(name) {
-  const { rows } = recent_(ss_().getSheetByName(LOG_SHEET)), today = dateKey_(new Date());
-  const counts = { products: {}, goal: dayGoal_(name, today) };
+// ss・rows（活動ログの行）は、呼ぶ側で読んであれば渡す
+function getToday(name, ss, rows) {
+  ss = ss || ss_(); rows = rows || todayRows_(ss.getSheetByName(LOG_SHEET)).rows;
+  const today = dateKey_(new Date()), counts = { products: {}, goal: dayGoal_(name, today, ss) };
   RESULTS.forEach(r => counts[r] = 0);
   rows.forEach(r => {
     if (r[2] !== name || dateKey_(r[1]) !== today) return;
@@ -770,11 +779,18 @@ function getToday(name) {
 }
 
 // ログの最後の5000行（今日の分はこの中にある）。offset は rows[0] のシート上の行番号
-function recent_(log) {
+function recent_(log, n) {
   const last = log.getLastRow();
   if (last < 2) return { rows: [], offset: 2 };
-  const offset = Math.max(2, last - 4999);
+  const offset = Math.max(2, last - (n || 5000) + 1);
   return { rows: log.getRange(offset, 1, last - offset + 1, 7).getValues(), offset: offset };
+}
+
+// 今日の分が全部入るように、ログの後ろから読む。まず n 行だけ読み、その初めの方に今日の分があれば5000行読み直す
+// （遅れて届いた前の日の記録が混ざるので、先頭の1行だけでは決めない）
+function todayRows_(log, n) {
+  const r = recent_(log, n || 1000), today = dateKey_(new Date());
+  return r.offset > 2 && r.rows.slice(0, 200).some(v => dateKey_(v[1]) === today) ? recent_(log) : r;
 }
 
 // A列（申込日）が入っている最後の行。G列のチェックボックスがあるので getLastRow は使えない
@@ -806,7 +822,7 @@ const API = {
   custList: () => custList(), custUpdate: u => custUpdate(u), stats: () => stats(), statsRange: (st, en) => statsRange(st, en), setDayGoal: g => setDayGoal(g),
   adminCheck: () => true, memberList: () => memberList(), memberSave: u => memberSave(u), goalsGet: () => goalsGet(), goalsSave: g => goalsSave(g), todayBoard: () => todayBoard(),
   // 訪問（Visit.gs）
-  visitPull: () => visitPull(), visitPush: ops => visitPush(ops), visitData: have => visitData(have),
+  visitPull: have => visitPull(have), visitPush: (ops, have) => visitPush(ops, have), visitData: have => visitData(have),
 };
 // 管理者だけが使えるもの（管理者の合言葉＝スクリプト プロパティ ADMIN_PASS が合うとき）
 const ADMIN_FNS = ['adminCheck', 'custUpdate', 'memberList', 'memberSave', 'goalsGet', 'goalsSave', 'todayBoard'];
@@ -1023,8 +1039,8 @@ function findDayGoal_(sh, name, day) {
   return null;
 }
 
-function dayGoal_(name, day) {
-  const sh = ss_().getSheetByName(DAY_GOAL_SHEET), g = sh && name ? findDayGoal_(sh, String(name).trim(), day) : null;
+function dayGoal_(name, day, ss) {
+  const sh = (ss || ss_()).getSheetByName(DAY_GOAL_SHEET), g = sh && name ? findDayGoal_(sh, String(name).trim(), day) : null;
   return g ? { visit: g.visit, won: g.won } : null;
 }
 
@@ -1060,8 +1076,8 @@ const numOrBlank_ = (x, label) => {
 };
 
 // メンバー全員（在籍していない人も）：[{name, active, visit, won, opened, area}]
-function memberList() {
-  const sh = ss_().getSheetByName(MEMBER_SHEET), n = lastFilled_(sh);
+function memberList(ss) {
+  const sh = (ss || ss_()).getSheetByName(MEMBER_SHEET), n = lastFilled_(sh);
   if (n < 2) return [];
   return sh.getRange(2, 1, n - 1, 6).getValues().filter(v => String(v[0]).trim())
     .map(v => ({ name: String(v[0]).trim(), active: v[1] === true, visit: v[2] === '' ? '' : v[2], won: v[3] === '' ? '' : v[3], opened: v[4] === '' ? '' : v[4], area: AREAS.includes(String(v[5]).trim()) ? String(v[5]).trim() : '' }));
@@ -1113,8 +1129,10 @@ function goalsSave(g) {
 }
 
 // 全員の今日：在籍のメンバーごとの今日の目標（日の目標シート）と今の訪問・獲得
-function todayBoard() {
-  const ss = ss_(), today = dateKey_(new Date()), names = getConfig().names;
+// LINE通知からは、もう読んであるもの（ss・在籍の名前・活動ログの行）を渡して読み直しを省く
+function todayBoard(ss, names, log) {
+  ss = ss || ss_(); names = names || getConfig().names;
+  const today = dateKey_(new Date());
   const goals = {}, gs = ss.getSheetByName(DAY_GOAL_SHEET);
   if (gs && gs.getLastRow() > 1) {
     const last = gs.getLastRow(), from = Math.max(2, last - 1999);
@@ -1123,7 +1141,7 @@ function todayBoard() {
     });
   }
   const cnt = {};
-  recent_(ss.getSheetByName(LOG_SHEET)).rows.forEach(r => {
+  (log || todayRows_(ss.getSheetByName(LOG_SHEET)).rows).forEach(r => {
     if (dateKey_(r[1]) !== today) return;
     const n = String(r[2]).trim(), c = cnt[n] || (cnt[n] = { visit: 0, won: 0 });
     c.visit++; if (r[3] === '獲得') c.won++;

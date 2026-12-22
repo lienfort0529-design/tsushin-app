@@ -43,15 +43,27 @@ function visitRows_(sh, cols) {
   return n > 1 ? sh.getRange(2, 1, n - 1, cols).getValues() : [];
 }
 
-function visitClear_() { CacheService.getScriptCache().put('visitVer', String(Date.now()), 21600); }
+// 訪問データの版。書き込むたびに変える。画面が持っている版と同じなら、全部を送り直さない
+const visitVer_ = () => CacheService.getScriptCache().get('visitVer') || '';
+function visitClear_() {
+  const v = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  CacheService.getScriptCache().put('visitVer', v, 21600);
+  return v;
+}
 
 // 全部の訪問データ（取り消した記録は除く）。アプリは起動時と、記録を送ったあとに取り直す
 // recs: [[時刻(ミリ秒), 名前, 部屋のキー, 結果, メモ, ID], ...]（古い順）
 // lays: {棟のキー: 形}、memos: {物件ID: 内容}、danger: {部屋のキー: {w 付けた人, t 時刻, m メモ}}
-function visitPull() {
-  const cache = CacheService.getScriptCache(), k = 'visit_' + (cache.get('visitVer') || '0'), hit = cache.get(k);
-  if (hit) return JSON.parse(hit);
-  const ss = ss_(), out = { recs: [], lays: {}, memos: {}, danger: {}, favs: {}, routes: {} };
+// have（画面が持っている版）が今の版と同じなら {ver, same: true} だけ返す
+function visitPull(have) {
+  const ver = visitVer_() || visitClear_(); // 版は読む前に決める（読んでいる間に書かれたら、次に取り直される）
+  if (have && have === ver) return { ver: ver, same: true };
+  const cache = CacheService.getScriptCache(), k = 'visit_' + ver, hit = cache.get(k);
+  if (hit) {
+    try { return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(hit), 'application/x-gzip')).getDataAsString()); }
+    catch (e) { console.error('訪問の一時保存を読めない：' + e.message); } // シートから読み直す
+  }
+  const ss = ss_(), out = { ver: ver, recs: [], lays: {}, memos: {}, danger: {}, favs: {}, routes: {} };
   visitRows_(visitSheet_(ss, VISIT_LOG_SHEET, VISIT_LOG_HEAD), VISIT_LOG_HEAD.length).forEach(v => {
     if (!(v[0] instanceof Date) || v[9] !== '') return;
     out.recs.push([v[0].getTime(), String(v[2]), v[3] + '#' + v[4] + '-' + v[5], String(v[6]), String(v[7]), String(v[8])]);
@@ -70,8 +82,11 @@ function visitPull() {
     const ids = json_(v[1]);
     if (v[0] && Array.isArray(ids)) out.routes[String(v[0])] = { d: String(v[3]), ids: ids };
   });
-  const json = JSON.stringify(out);
-  if (json.length < 90000) cache.put(k, json, 300);
+  // 一時保存は1件100KBまで。そのままだと200KBを超えて保存できないので、圧縮して入れる（保存できなくても返事はする）
+  try {
+    const z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(out), 'application/json')).getBytes());
+    if (z.length < 95000) cache.put(k, z, 300);
+  } catch (e) { console.error('訪問の一時保存：' + e.message); }
   return out;
 }
 
@@ -86,7 +101,8 @@ function visitPull() {
 //   {op:'fb',    id, name, ts, kind, text, where, ua, err}  直してほしい（「直してほしい」シートに1行。同じ id は二重に入れない）
 // 部屋の形・自社メモは、シートの方が新しければ上書きしない（電波が戻ったときに古い内容で消さないため）
 // 返すもの：{ids: 受け取った id, data: visitPull() と同じもの}
-function visitPush(ops) {
+// have（画面が持っている版）が書く直前の版と同じなら、増えたのは自分の分だけなので data の代わりに新しい版 ver を返す
+function visitPush(ops, have) {
   if (!Array.isArray(ops)) throw new Error('送るものがありません');
   const lock = LockService.getScriptLock(), undone = [];
   let out;
@@ -131,13 +147,13 @@ function visitPush(ops) {
     });
     if (add.length) log.getRange(log.getLastRow() + 1, 1, add.length, VISIT_LOG_HEAD.length).setValues(add);
     SpreadsheetApp.flush(); // ロックを外す前に書き終える
-    visitClear_();
-    out = { ids: done };
+    const only = have && have === visitVer_(), ver = visitClear_();
+    out = only ? { ids: done, ver: ver } : { ids: done };
   } finally {
     lock.releaseLock();
   }
   lineWon_(undone, true); // 獲得の取り消しも LINE に知らせる（Line.gs）
-  out.data = visitPull(); // 読み直しは数秒かかるので、ほかの人の記録を待たせないようロックの外で
+  if (!out.ver) out.data = visitPull(); // 読み直しは数秒かかるので、ほかの人の記録を待たせないようロックの外で
   return out;
 }
 

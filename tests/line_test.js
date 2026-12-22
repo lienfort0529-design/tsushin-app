@@ -1,0 +1,136 @@
+// LINE通知（gas/Line.gs）のテスト。シートと LINE はにせもの。リポジトリの直下で動かす（Mac）：
+// /System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc tests/line_test.js
+const pad = n => String(n).padStart(2, '0');
+var props, sheets, sent, code, logs, locked, triggers;
+class Sheet {
+  constructor(rows) { this.rows = rows; }
+  getLastRow() { return this.rows.length; }
+  appendRow(r) { this.rows.push(r.slice()); }
+  deleteRow(n) { this.rows.splice(n - 1, 1); }
+  setFrozenRows() {}
+  getRange(r, c, h, w) {
+    const S = this;
+    if (r === 'A:A') return { getValues: () => S.rows.map(x => [x[0]]) };
+    h = h || 1; w = w || 1;
+    const R = {
+      getValues: () => Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => { const x = (S.rows[r - 1 + i] || [])[c - 1 + j]; return x === undefined ? '' : x; })),
+      setValues: v => { v.forEach((row, i) => { const t = S.rows[r - 1 + i] = S.rows[r - 1 + i] || []; row.forEach((x, j) => t[c - 1 + j] = x); }); return R; },
+      setFontWeight: () => R, setBackground: () => R,
+    };
+    return R;
+  }
+}
+var book = { getSheetByName: n => sheets[n] || null, insertSheet: n => sheets[n] = new Sheet([]) };
+var SpreadsheetApp = { openById: () => book };
+var PropertiesService = { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) };
+var LockService = { getScriptLock: () => ({ waitLock() { locked = true; }, releaseLock() { locked = false; } }) };
+var CacheService = { getScriptCache: () => ({ put() {}, get: () => null }) };
+var Logger = { log: x => logs.push(x) };
+var console = { log: x => logs.push(x), error: x => logs.push(x) };
+var ContentService = { MimeType: { JSON: 1 }, createTextOutput: t => ({ text: t, setMimeType() { return this; } }) };
+var Utilities = {
+  formatDate: (d, tz, f) => { const j = new Date(d.getTime() + 9 * 3600000), y = j.getUTCFullYear(), m = pad(j.getUTCMonth() + 1), a = pad(j.getUTCDate()); return f === 'yyyy/MM/dd' ? y + '/' + m + '/' + a : f === 'yyyy-MM-dd' ? y + '-' + m + '-' + a : (() => { throw new Error('形 ' + f); })(); },
+  parseDate: s => { const p = s.split(/[-\/]/).map(Number); return new Date(Date.UTC(p[0], p[1] - 1, p[2]) - 9 * 3600000); },
+};
+var UrlFetchApp = { fetch: (url, o) => {
+  if (locked) throw new Error('ロック中に送っている');
+  sent.push({ url: url, body: JSON.parse(o.payload) });
+  const c = code.length ? code.shift() : 200;
+  if (c === 'down') throw new Error('つながらない');
+  return { getResponseCode: () => c, getContentText: () => 'x' };
+} };
+var ScriptApp = { getProjectTriggers: () => triggers.slice(), deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1), newTrigger: fn => {
+  const t = { fn: fn, getHandlerFunction: () => fn }, b = { timeBased: () => b, everyDays: () => b, atHour: h => (t.hour = h, b), nearMinute: () => b, inTimezone: () => b, create: () => triggers.push(t) };
+  return b;
+} };
+load('gas/Code.gs'); load('gas/Visit.gs');
+try { load('gas/Line.gs'); } catch (e) { print('Line.gs がない'); }
+
+const U = c => 'U' + c.repeat(32), G = 'C' + 'a'.repeat(32);
+function reset() {
+  props = { SHEET_ID: 's', PASS: 'p', LINE_TOKEN: 't', LINE_HOOK_KEY: 'k', LINE_GROUP_ID: G };
+  sheets = { 'メンバー': new Sheet([['名前', '在籍'], ['見本 一郎', true], ['見本 二郎', true], ['見本 三郎', false]]), '活動ログ': new Sheet([Array(7).fill('h')]),
+    '顧客進捗（大阪）': new Sheet([APP_HEAD.slice()]), '顧客進捗（名古屋）': new Sheet([APP_HEAD.slice()]),
+    'LINE名簿': new Sheet([['名前', 'ユーザーID', '登録日時'], ['見本 一郎', U('1'), '']]) };
+  sent = []; code = []; logs = []; locked = false; triggers = [];
+}
+let ng = 0, n = 0;
+const eq = (a, b, m) => { n++; if (JSON.stringify(a) !== JSON.stringify(b)) { ng++; print('NG ' + m + '\n  実際 ' + JSON.stringify(a) + '\n  正解 ' + JSON.stringify(b)); } };
+const test = (m, f) => { reset(); try { f(); } catch (e) { ng++; print('NG ' + m + '：' + e.message); } };
+const rec = (id, name, o) => Object.assign({ id: id, name: name, result: '獲得', ts: Date.now(), product: 'au光', area: '大阪' }, o);
+const hook = (text, o) => doPost({ parameter: { line: (o || {}).key || 'k' }, postData: { contents: JSON.stringify({ events: [{ type: 'message', replyToken: 'r', message: { type: 'text', text: text }, source: { type: 'group', groupId: (o || {}).g || G, userId: (o || {}).u || U('2') } }] }) } });
+const msgs = i => sent[i].body.messages;
+
+test('獲得：メンション・商材・件数、ロックの外で送る', () => {
+  addRecords([rec('a', '見本 一郎')]); addRecords([rec('b', '見本 一郎')]);
+  eq(sent.length, 2, '2回送る'); eq(sent[1].body.to, G, '送り先');
+  eq(msgs(1), [{ type: 'textV2', text: '🎉【獲得｜大阪】\n{m0}　au光\n今日2件目', substitution: { m0: { type: 'mention', mentionee: { type: 'user', userId: U('1') } } } }], '文');
+});
+test('獲得：同じID・前の日・獲得以外は送らない', () => {
+  addRecords([rec('a', '見本 一郎')]); addRecords([rec('a', '見本 一郎'), rec('o', '見本 一郎', { ts: Date.now() - 86400000 }), rec('x', '見本 一郎', { result: '不在' })]);
+  eq(sent.length, 1, '1回だけ'); eq(sheets['活動ログ'].rows.length, 4, '記録は入る');
+});
+test('獲得：まとめて届いたら送信は1回・エリアごと・未登録は名前', () => {
+  addRecords([rec('a', '見本 一郎'), rec('b', '見本 一郎'), rec('c', '見本 二郎', { area: '名古屋' }), rec('d', '見本 二郎', { area: '', product: '' })]);
+  eq(sent.length, 1, '1回');
+  eq(msgs(0).map(m => m.text), ['🎉【獲得｜大阪】\n{m0}　au光\n今日1件目\n{m1}　au光\n今日2件目', '🎉【獲得｜名古屋】\n見本 二郎　au光\n今日1件目', '🎉【獲得】\n見本 二郎\n今日2件目'], '文');
+});
+test('LINE が落ちていても記録は成功', () => {
+  code = ['down']; eq(addRecords([rec('a', '見本 一郎')]), { ids: ['a'] }, '返事'); eq(sheets['顧客進捗（大阪）'].rows.length, 2, '顧客進捗');
+});
+test('メンションが断られたら名前で送り直す', () => {
+  code = [400]; addRecords([rec('a', '見本 一郎')]);
+  eq(sent.length, 2, '2回'); eq(msgs(1), [{ type: 'textV2', text: '🎉【獲得｜大阪】\n見本 一郎　au光\n今日1件目' }], '文');
+});
+test('上限超え（429）は送り直さない', () => { code = [429]; addRecords([rec('a', '見本 一郎')]); eq(sent.length, 1, '1回'); });
+test('止めている・設定前は送らない', () => {
+  props.LINE_OFF = '1'; addRecords([rec('a', '見本 一郎')]); props.LINE_OFF = ''; props.LINE_GROUP_ID = ''; addRecords([rec('b', '見本 一郎')]); eq(sent.length, 0, '0回');
+});
+const cust = (k, o) => { const d = Object.assign({ staff: '見本 一郎', name: '見本 花子', sei: 'ミホン', product: 'au光', entry: '', line: '', done: '' }, o);
+  return [new Date(), d.staff, d.name, d.sei, 'ハナコ', d.product, d.entry, '', typeof k === 'number' ? dayOf_(new Date(Date.now() + k * 86400000)) : k, d.line, '', '', d.done, '', 'i']; };
+test('工事日：明日の分だけ・除くもの・両エリア', () => {
+  sheets['顧客進捗（大阪）'].rows.push(cust(1), cust(0), cust(''), cust(1, { entry: 'キャンセル依頼' }), cust(1, { line: '申込取消' }), cust(1, { done: new Date() }));
+  sheets['顧客進捗（名古屋）'].rows.push(cust(1, { staff: '見本 二郎', sei: '', product: '' }));
+  lineTomorrow(); eq(sent.length, 1, '1回');
+  const t = msgs(0)[0].text.split('\n');
+  eq(/^🔧【明日の工事】\d+\/\d+（[日月火水木金土]）$/.test(t[0]), true, '見出し ' + t[0]);
+  eq(t.slice(1), ['', '■ 大阪', '{m0}　ミホン様（au光）', '', '■ 名古屋', '見本 二郎　お客様'], '中身');
+  eq(JSON.stringify(sent).includes('花子'), false, 'お客様名は出さない');
+  lineToday(); eq(msgs(1)[0].text.startsWith('🔧【今日の工事】'), true, '当日');
+});
+test('工事日：同じ日に2回は送らない', () => { sheets['顧客進捗（大阪）'].rows.push(cust(1)); lineTomorrow(); lineTomorrow(); eq(sent.length, 1, '1回'); });
+test('工事日：なければ送らない／失敗はエラーにする', () => {
+  lineTomorrow(); eq(sent.length, 0, '0回');
+  sheets['顧客進捗（大阪）'].rows.push(cust(1)); code = [500]; let e = ''; try { lineTomorrow(); } catch (x) { e = x.message; } eq(e.includes('500'), true, 'エラー');
+});
+test('メンションは1つのメッセージに20個まで・1回に5つまで', () => {
+  for (let i = 0; i < 101; i++) sheets['顧客進捗（大阪）'].rows.push(cust(1));
+  lineTomorrow(); eq(sent.map(s => s.body.messages.length), [5, 1], '分け方');
+  eq(sent.flatMap(s => s.body.messages).map(m => Object.keys(m.substitution).length), [20, 20, 20, 20, 20, 1], '数');
+});
+test('登録：名前が合えば入る（空白の違いは同じ）', () => {
+  hook('登録　見本二郎'); eq(sheets['LINE名簿'].rows[2].slice(0, 2), ['見本 二郎', U('2')], '名簿'); eq(sent[0].url.endsWith('/reply'), true, '返事');
+  hook('登録 見本二郎'); eq(sheets['LINE名簿'].rows.length, 3, '二重に入らない');
+});
+test('登録：ない名前・在籍していない人・ほかの人の名前は入らない', () => {
+  hook('登録 だれか'); hook('登録 見本三郎'); hook('登録 見本一郎'); eq(sheets['LINE名簿'].rows.length, 2, '増えない'); eq(sheets['LINE名簿'].rows[1][1], U('1'), '変わらない');
+});
+test('登録：名前を間違えた本人はやり直せる', () => { hook('登録 見本二郎', { u: U('1') }); eq(sheets['LINE名簿'].rows.slice(1).map(r => r.slice(0, 2)), [['見本 二郎', U('1')]], '入れかえ'); });
+test('鍵ちがい・別のグループ・ふつうの会話は無視', () => {
+  hook('登録 見本二郎', { key: 'bad' }); hook('登録 見本二郎', { g: 'Cx' }); hook('登録しておいて'); hook('ここに通知', { g: 'Cx' });
+  eq(sheets['LINE名簿'].rows.length, 2, '名簿'); eq(sent.length, 0, '返事なし'); eq(props.LINE_GROUP_ID, G, '送り先');
+  props.LINE_HOOK_KEY = ''; hook('登録 見本二郎'); eq(sheets['LINE名簿'].rows.length, 2, '鍵の設定前');
+});
+test('ここに通知：最初のグループだけ決まる・名簿がなければ作る', () => {
+  props.LINE_GROUP_ID = ''; delete sheets['LINE名簿']; hook('ここに通知'); eq(props.LINE_GROUP_ID, G, '送り先'); hook('登録 見本二郎'); eq(sheets['LINE名簿'].rows.length, 2, '名簿');
+});
+test('空の知らせ（LINEの検証）・こわれた中身でも落ちない', () => {
+  eq(doPost({ parameter: { line: 'k' }, postData: { contents: '{"events":[]}' } }).text, 'ok', '検証'); eq(doPost({ parameter: { line: 'k' }, postData: { contents: 'x' } }).text, 'ok', 'こわれた');
+});
+test('今までの API はそのまま', () => {
+  eq(JSON.parse(doPost({ parameter: {}, postData: { contents: '{"pass":"no"}' } }).text), { auth: true }, '合言葉ちがい');
+  eq(JSON.parse(doPost({ parameter: {}, postData: { contents: JSON.stringify({ pass: 'p', fn: 'addRecords', args: [[rec('z', '見本 一郎', { result: '不在' })]] }) } }).text), { result: { ids: ['z'] } }, '記録');
+});
+test('自動実行は2つだけ', () => { lineTriggers(); lineTriggers(); eq(triggers.map(t => [t.fn, t.hour]), [['lineTomorrow', 18], ['lineToday', 7]], '時刻'); });
+print(ng ? 'NG ' + ng + '件' : 'OK（' + n + '個）');
+if (ng) quit(1);

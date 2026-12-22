@@ -8,7 +8,7 @@
 | 部分 | 場所 | 中身 |
 |---|---|---|
 | 画面 | リポジトリ直下（GitHub Pages） | `index.html`・`app.js`・`app.css`・`sw.js`・`manifest.webmanifest`・画像。https://lienfort0529-design.github.io/tsushin-app/ |
-| データと API | `gas/`（Apps Script「光回線カウンター」） | `Code.gs`（シート作り・集計の式・API）、`index.html`（前からある Apps Script 版カウンター）、`appsscript.json` |
+| データと API | `gas/`（Apps Script「光回線カウンター」） | `Code.gs`（シート作り・集計の式・API）、`appsscript.json` |
 | 記録 | Google スプレッドシート | 本体のファイルと、名古屋の顧客進捗だけの別ファイル（見られる人を限るため） |
 
 - 画面は `app.js` 先頭の `API_URL`（Apps Script のウェブアプリ）に `fetch` で POST する。`Content-Type: text/plain`（CORS を避けるため）で JSON を送る
@@ -52,6 +52,13 @@
 - 物件データ：「物件データ」シート（A1＝版、A2から下＝「x」＋圧縮したJSONを分けたもの）。`visitData(持っている版)` が版が違うときだけ中身を返し、アプリはスマホに保存する。**データの元とシートに入れるファイルを作る道具は公開リポジトリに置かない**（lien-okado の手元）。入れ替えは「ファイル → インポート → 新しいシートを挿入」で、シート名を「物件データ」にする
 - 訪問の結果：不在・インターホンNG・フロントNG・トーク後NG・検討・契約・加入済み・空室（`VISIT_RESULTS`）。カウンターとの対応は、契約→獲得、加入済み→対象外、空室→数えない
 
+### LINE通知（`gas/Line.gs`、2026-12-22〜）
+
+- 獲得したとき（`addRecords` の最後、ロックの外）と、ジャンパ工事予定日の前日18時ごろ・当日7時ごろ（トリガー `lineTomorrow`・`lineToday`。`lineTriggers` で入れる）に、担当者へのメンション付きで LINE グループに送る
+- 「LINE名簿」シート（A名前 B LINEのユーザーID C登録日時）：グループで「登録 名前」と送ると入る。いない人は名前だけ出す
+- スクリプト プロパティ：`LINE_TOKEN`・`LINE_HOOK_KEY`・`LINE_GROUP_ID`・`LINE_OFF`（入れると止まる）。値はどこにも書かない
+- テスト（Mac）：`/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc tests/line_test.js`
+
 名古屋の別ファイルには「顧客進捗（名古屋）」がある（列は同じ。商材の選択肢は作ったときの本体の「商材」）。
 
 顧客進捗の15列（`APP_HEAD`）：A申込日 B担当 Cお客様名 Dセイ（カナ） Eメイ（カナ） F商材 G【エントリーステータス】 Hエントリー日 Iジャンパ工事予定日 J【回線】契約ステータス K【NET】締結年月日 L【NET】課金開始日 M工事完了日 Nメモ O ID。アプリで直せるのは G〜N（管理者だけ）。
@@ -73,7 +80,7 @@
 - 期間：週は月曜から、年間は1月から（日本時間）。週の目標＝月の目標÷その月の日数×7（月をまたぐ週はそれぞれの月で割る）
 - エリア「全体」はエリアのない記録も含めて全部（式では `"<>全体"`）
 - **本体のシートの開通・前確NGに名古屋は入らない**（別ファイルのため）。アプリは両方のファイルから数える
-- 数え方を変えるときは、**シートの式（`setupStats_`・`setupRanking_`・`setupKpiAll_`・`setupKpiOne_` と `logCount_` など）、API（`build_`）、画面（`app.js`、`gas/index.html` の `FACE`）を全部そろえる**。すでにあるシートは式を作り直す関数（`upgrade〜`）が要る
+- 数え方を変えるときは、**シートの式（`setupStats_`・`setupRanking_`・`setupKpiAll_`・`setupKpiOne_` と `logCount_` など）、API（`build_`）、画面（`app.js`）を全部そろえる**。すでにあるシートは式を作り直す関数（`upgrade〜`）が要る
 - 集計は API で1分ほどキャッシュする（`cached_`）。記録が入るとキャッシュを捨てる（`clearStats_`）
 
 ## デプロイ
@@ -119,3 +126,5 @@ lien-okado の作業は次のとおり：
 
 - 2026-11-18：au光のマンション訪問アプリを「訪問」画面（visit.html）として組み込み。カウンターに「検討」を追加（本番シートは upgradeKentou で作り直し済み）。「🛠 直してほしい」ボタン（「直してほしい」シート）
 - 2026-12-02：URの物件（都市機構）を訪問の一覧から外す（訪問禁止のため）
+- 2026-12-22：前の Apps Script 版カウンターの画面をやめ、新しいアプリの案内だけにする
+- 2026-12-22：LINE通知（獲得・工事日）を追加

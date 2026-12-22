@@ -49,7 +49,7 @@ try { load('gas/Line.gs'); } catch (e) { print('Line.gs がない'); }
 const U = c => 'U' + c.repeat(32), G = 'C' + 'a'.repeat(32);
 function reset() {
   props = { SHEET_ID: 's', PASS: 'p', LINE_TOKEN: 't', LINE_HOOK_KEY: 'k', LINE_GROUP_ID: G };
-  sheets = { 'メンバー': new Sheet([['名前', '在籍'], ['見本 一郎', true], ['見本 二郎', true], ['見本 三郎', false]]), '活動ログ': new Sheet([Array(7).fill('h')]),
+  sheets = { 'メンバー': new Sheet([['名前', '在籍', '', '', '', 'エリア'], ['見本 一郎', true, '', '', '', '大阪'], ['見本 二郎', true, '', '', '', '大阪'], ['見本 三郎', false, '', '', '', '大阪'], ['見本 四郎', true, '', '', '', '名古屋'], ['見本 五郎', true]]), '日の目標': new Sheet([Array(5).fill('h')]), '活動ログ': new Sheet([Array(7).fill('h')]),
     '顧客進捗（大阪）': new Sheet([APP_HEAD.slice()]), '顧客進捗（名古屋）': new Sheet([APP_HEAD.slice()]),
     'LINE名簿': new Sheet([['名前', 'ユーザーID', '登録日時'], ['見本 一郎', U('1'), '']]) };
   sent = []; code = []; logs = []; locked = false; triggers = [];
@@ -59,12 +59,13 @@ const eq = (a, b, m) => { n++; if (JSON.stringify(a) !== JSON.stringify(b)) { ng
 const test = (m, f) => { reset(); try { f(); } catch (e) { ng++; print('NG ' + m + '：' + e.message); } };
 const rec = (id, name, o) => Object.assign({ id: id, name: name, result: '獲得', ts: Date.now(), product: 'au光', area: '大阪' }, o);
 const hook = (text, o) => doPost({ parameter: { line: (o || {}).key || 'k' }, postData: { contents: JSON.stringify({ events: [{ type: 'message', replyToken: 'r', message: { type: 'text', text: text }, source: { type: 'group', groupId: (o || {}).g || G, userId: (o || {}).u || U('2') } }] }) } });
+const goal = (name, won, k) => sheets['日の目標'].rows.push([dayOf_(new Date(Date.now() + (k || 0) * 86400000)), name, 10, won, new Date()]);
 const msgs = i => sent[i].body.messages;
 
 test('獲得：メンション・商材・件数、ロックの外で送る', () => {
   addRecords([rec('a', '見本 一郎')]); addRecords([rec('b', '見本 一郎')]);
   eq(sent.length, 2, '2回送る'); eq(sent[1].body.to, G, '送り先');
-  eq(msgs(1), [{ type: 'textV2', text: '🎉【獲得｜大阪】\n{m0}　au光\n今日2件目', substitution: { m0: { type: 'mention', mentionee: { type: 'user', userId: U('1') } } } }], '文');
+  eq(msgs(1), [{ type: 'textV2', text: '🎉【獲得｜大阪】🎉\n{m0}　au光　今日2件目\n\n【今日の目標まで】\n■ 大阪\n見本 一郎　目標なし（2件）\n大阪計　目標なし（2件）', substitution: { m0: { type: 'mention', mentionee: { type: 'user', userId: U('1') } } } }], '文');
 });
 test('獲得：同じID・前の日・獲得以外は送らない', () => {
   addRecords([rec('a', '見本 一郎')]); addRecords([rec('a', '見本 一郎'), rec('o', '見本 一郎', { ts: Date.now() - 86400000 }), rec('x', '見本 一郎', { result: '不在' })]);
@@ -73,14 +74,51 @@ test('獲得：同じID・前の日・獲得以外は送らない', () => {
 test('獲得：まとめて届いたら送信は1回・エリアごと・未登録は名前', () => {
   addRecords([rec('a', '見本 一郎'), rec('b', '見本 一郎'), rec('c', '見本 二郎', { area: '名古屋' }), rec('d', '見本 二郎', { area: '', product: '' })]);
   eq(sent.length, 1, '1回');
-  eq(msgs(0).map(m => m.text), ['🎉【獲得｜大阪】\n{m0}　au光\n今日1件目\n{m1}　au光\n今日2件目', '🎉【獲得｜名古屋】\n見本 二郎　au光\n今日1件目', '🎉【獲得】\n見本 二郎\n今日2件目'], '文');
+  eq(msgs(0).map(m => m.text), ['🎉【獲得｜大阪】🎉\n{m0}　au光　今日1件目\n{m1}　au光　今日2件目\n\n🎉【獲得｜名古屋】🎉\n見本 二郎　au光　今日1件目\n\n🎉【獲得】🎉\n見本 二郎　今日2件目\n\n【今日の目標まで】\n■ 大阪\n見本 一郎　目標なし（2件）\n見本 二郎　目標なし（2件）\n大阪計　目標なし（4件）'], '文');
+});
+const board = i => msgs(i)[0].text.split('【今日の目標まで】\n')[1];
+test('一覧：同じエリアの動いた人だけ・多い順・計は合計どうし', () => {
+  goal('見本 一郎', 1); goal('見本 二郎', 1); goal('見本 四郎', 3); goal('見本 二郎', 9, -1);
+  addRecords([rec('a', '見本 二郎')]); eq(board(0), '■ 大阪\n見本 二郎　達成🎉（1／1）\n見本 一郎　あと1件（0／1）\n大阪計　あと1件（1／2）', '1件目');
+  addRecords([rec('b', '見本 二郎')]); eq(board(1), '■ 大阪\n見本 二郎　達成🎉（2／1）\n見本 一郎　あと1件（0／1）\n大阪計　達成🎉（2／2）', '2件目');
+});
+test('一覧：記録だけの人も出る・動いていない人は出ない', () => {
+  addRecords([rec('x', '見本 一郎', { result: '不在' })]); addRecords([rec('a', '見本 二郎')]);
+  eq(board(0), '■ 大阪\n見本 二郎　目標なし（1件）\n見本 一郎　目標なし（0件）\n大阪計　目標なし（1件）', '文');
+});
+test('一覧：エリアはメンバーのもの。空なら記録のエリア、それもなければその他', () => {
+  addRecords([rec('a', '見本 四郎')]); eq(board(0).split('\n')[0], '■ 名古屋', 'メンバー');
+  addRecords([rec('b', '見本 五郎')]); eq(board(1), '■ 大阪\n見本 五郎　目標なし（1件）\n大阪計　目標なし（1件）', '記録');
+  addRecords([rec('c', '見本 五郎', { area: '' })]); eq(board(2).split('\n')[0], '■ その他', 'その他');
+});
+test('一覧が作れなくても獲得は知らせる', () => {
+  const f = todayBoard; todayBoard = () => { throw new Error('x'); }; try { addRecords([rec('a', '見本 一郎')]); } finally { todayBoard = f; }
+  eq(msgs(0)[0].text, '🎉【獲得｜大阪】🎉\n{m0}　au光　今日1件目', '文');
+});
+test('取り消し（カウンター）：直した件数で流す・獲得だけ・ロックの外', () => {
+  goal('見本 一郎', 1); addRecords([rec('a', '見本 一郎')]); addRecords([rec('b', '見本 一郎')]); const c = undoLast('見本 一郎');
+  eq(sent.length, 3, '3回'); eq(c['獲得'], 1, '返事は今までどおり'); eq(sheets['顧客進捗（大阪）'].rows.length, 2, '顧客進捗');
+  eq(msgs(2)[0].text, '↩️【獲得の取り消し｜大阪】\n{m0}　au光を1件取り消しました。今日1件\n\n【今日の目標まで】\n■ 大阪\n見本 一郎　達成🎉（1／1）\n大阪計　達成🎉（1／1）', '文');
+  addRecords([rec('x', '見本 一郎', { result: '不在' })]); undoLast('見本 一郎'); undoLast('見本 二郎'); eq(sent.length, 3, '獲得以外・記録なしは流さない');
+  code = ['down']; eq(undoLast('見本 一郎')['獲得'], 0, 'LINE が落ちていても取り消せる');
+});
+test('取り消し（訪問）：流す・前の日の分は流さない・二重に流さない', () => {
+  addRecords([rec('a', '見本 一郎', { product: '' }), rec('o', '見本 一郎', { ts: Date.now() - 86400000 })]); sent = [];
+  const f = [visitSheet_, visitUpsert_, visitPull, visitClear_], none = new Sheet([Array(10).fill('h')]);
+  visitSheet_ = () => none; visitUpsert_ = () => () => {}; visitPull = () => ({}); visitClear_ = () => {};
+  try {
+    const del = rid => visitPush([{ op: 'del', id: 'd' + rid, name: '見本 一郎', rid: rid }]);
+    eq(del('a').ids, ['da'], '返事'); del('a'); del('o');
+  } finally { [visitSheet_, visitUpsert_, visitPull, visitClear_] = f; }
+  eq(sent.length, 1, '1回'); eq(msgs(0)[0].text.split('\n').slice(0, 2), ['↩️【獲得の取り消し｜大阪】', '{m0}　獲得を1件取り消しました。今日0件'], '文');
+  eq(sheets['活動ログ'].rows.length, 1, '記録は両方消える');
 });
 test('LINE が落ちていても記録は成功', () => {
   code = ['down']; eq(addRecords([rec('a', '見本 一郎')]), { ids: ['a'] }, '返事'); eq(sheets['顧客進捗（大阪）'].rows.length, 2, '顧客進捗');
 });
 test('メンションが断られたら名前で送り直す', () => {
   code = [400]; addRecords([rec('a', '見本 一郎')]);
-  eq(sent.length, 2, '2回'); eq(msgs(1), [{ type: 'textV2', text: '🎉【獲得｜大阪】\n見本 一郎　au光\n今日1件目' }], '文');
+  eq(sent.length, 2, '2回'); eq(msgs(1), [{ type: 'textV2', text: '🎉【獲得｜大阪】🎉\n見本 一郎　au光　今日1件目\n\n【今日の目標まで】\n■ 大阪\n見本 一郎　目標なし（1件）\n大阪計　目標なし（1件）' }], '文');
 });
 test('上限超え（429）は送り直さない', () => { code = [429]; addRecords([rec('a', '見本 一郎')]); eq(sent.length, 1, '1回'); });
 test('止めている・設定前は送らない', () => {

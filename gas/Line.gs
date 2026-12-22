@@ -26,19 +26,39 @@ function linePreview() {
 
 // ===== 獲得 =====
 
-// addRecords から（ロックを外した後）。rows は新しく入った活動ログの行。送れなくても記録は成功のまま
-function lineWon_(rows) {
+// addRecords・undoLast・visitPush から（ロックを外した後）。rows は活動ログの行。undo なら取り消した行。送れなくても記録・取り消しは成功のまま
+function lineWon_(rows, undo) {
   try {
     const today = dateKey_(new Date()), won = rows.filter(r => r[3] === '獲得' && dateKey_(r[1]) === today);
     if (!won.length || !lineReady_()) return;
     const total = {};
     recent_(ss_().getSheetByName(LOG_SHEET)).rows.forEach(r => { if (r[3] === '獲得' && dateKey_(r[1]) === today) total[r[2]] = (total[r[2]] || 0) + 1; });
     // 同じ人が何件かあるときは、後ろから数えて「今日◯件目」にする
-    const items = won.slice().reverse().map(r => ({ area: r[6], name: r[2], text: (r[5] ? '　' + r[5] : '') + '\n今日' + total[r[2]]-- + '件目' })).reverse();
-    lineSend_(AREAS.concat('').map(a => ({ head: '🎉【獲得' + (a && '｜' + a) + '】', items: items.filter(x => x.area === a) })).filter(b => b.items.length));
+    const items = won.slice().reverse().map(r => ({ area: r[6], name: r[2], text: undo
+      ? '　' + (r[5] || '獲得') + 'を1件取り消しました。今日' + (total[r[2]] || 0) + '件'
+      : (r[5] ? '　' + r[5] : '') + '　今日' + total[r[2]]-- + '件目' })).reverse();
+    const blocks = AREAS.concat('').map(a => ({ a: a && '｜' + a, items: items.filter(x => x.area === a) })).filter(b => b.items.length)
+      .map((b, i) => ({ head: (i ? '\n' : '') + (undo ? '↩️【獲得の取り消し' + b.a + '】' : '🎉【獲得' + b.a + '】🎉'), items: b.items, join: i > 0 }));
+    let board = [];
+    try { board = lineBoard_(won); } catch (e) { console.error('LINE通知（目標の一覧）：' + e.message); } // 一覧が作れなくても獲得は知らせる
+    lineSend_(blocks.concat(board));
   } catch (e) {
     console.error('LINE通知（獲得）：' + e.message);
   }
+}
+
+// 今日の目標まであと何件か（住宅設備のアポ速報と同じ形）。won の人と同じエリアで、今日の目標か記録がある人だけ
+function lineBoard_(won) {
+  const area = {}, etc = 'その他';
+  memberList().forEach(m => { area[m.name] = m.area; });
+  won.forEach(r => { area[r[2]] = area[r[2]] || r[6]; }); // メンバーのエリアが空なら、記録のエリア
+  const of = n => area[n] || etc, mine = won.map(r => of(r[2]));
+  const rows = todayBoard().rows.map(x => ({ name: x.name, won: x.won, goal: (x.goal || {}).won || 0, on: x.visit > 0 })).filter(x => x.goal > 0 || x.on)
+    .sort((a, b) => b.won - a.won || (b.goal > 0) - (a.goal > 0));
+  const line = (label, n, g) => label + '　' + (!g ? '目標なし（' + n + '件）' : (n >= g ? '達成🎉（' : 'あと' + (g - n) + '件（') + n + '／' + g + '）');
+  return AREAS.concat(etc).filter(a => mine.includes(a)).map(a => ({ a: a, list: rows.filter(x => of(x.name) === a) })).filter(b => b.list.length)
+    .map((b, i) => ({ join: true, items: [], head: (i ? '' : '\n【今日の目標まで】') + '\n■ ' + b.a + '\n' + b.list.map(x => line(x.name, x.won, x.goal)).join('\n') +
+      '\n' + line(b.a + '計', b.list.reduce((n, x) => n + x.won, 0), b.list.reduce((n, x) => n + x.goal, 0)) }));
 }
 
 // ===== 工事日 =====
@@ -78,10 +98,10 @@ function lineMsgs_(blocks, ids) {
   const open = () => { cur = { type: 'textV2', text: '' }; cnt = 0; out.push(cur); };
   const add = s => { cur.text += (cur.text ? '\n' : '') + s; };
   blocks.forEach(b => {
-    if (!cur || !b.join) open();
+    if (!cur || !b.join || cur.text.length + b.head.length > 4800) open(); // 文は5000字まで
     add(safe(b.head));
     b.items.forEach(it => {
-      if (cnt >= LINE_MAX_MENTION || cur.text.length > 4000) open(); // 文は5000字まで
+      if (cnt >= LINE_MAX_MENTION || cur.text.length > 4000) open();
       const id = ids[it.name];
       if (!id) return add(safe(it.name + it.text));
       const k = 'm' + cnt++;

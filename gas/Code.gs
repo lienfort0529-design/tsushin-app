@@ -725,6 +725,7 @@ function addRecords(items) {
 // 直前の自分の記録を1件取り消す（今日の分のみ）。「獲得」なら申込一覧の行も消す
 function undoLast(name) {
   const lock = LockService.getScriptLock();
+  let undone = [];
   lock.waitLock(10000);
   try {
     const ss = ss_(), log = ss.getSheetByName(LOG_SHEET);
@@ -740,11 +741,13 @@ function undoLast(name) {
         if (j >= 0) a.deleteRow(j + 2);
       });
       clearStats_();
+      undone = [rows[i]];
       break;
     }
   } finally {
     lock.releaseLock();
   }
+  lineWon_(undone, true); // 獲得の取り消しも LINE に知らせる
   return getToday(name);
 }
 

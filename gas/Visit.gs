@@ -130,12 +130,14 @@ function visitPush(ops) {
       done.push(o.id);
     });
     if (add.length) log.getRange(log.getLastRow() + 1, 1, add.length, VISIT_LOG_HEAD.length).setValues(add);
+    SpreadsheetApp.flush(); // ロックを外す前に書き終える
     visitClear_();
-    out = { ids: done, data: visitPull() };
+    out = { ids: done };
   } finally {
     lock.releaseLock();
   }
   lineWon_(undone, true); // 獲得の取り消しも LINE に知らせる（Line.gs）
+  out.data = visitPull(); // 読み直しは数秒かかるので、ほかの人の記録を待たせないようロックの外で
   return out;
 }
 

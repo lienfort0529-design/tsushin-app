@@ -3,7 +3,7 @@
 const API_URL = 'https://script.google.com/macros/s/AKfycbzALOLUN8rAom2b6fXmlA0zV5raPXSY-KrRAtZnPNrxznetLprUi687Jy6v0dgKTxzz/exec';
 
 // スマホに覚えておくもの（住宅設備アプリと同じ場所に入るので、名前の頭に hk を付けて分ける）
-const KEY = { pass: 'hkPass', name: 'hkName', queue: 'hkQueue', cfg: 'hkCfg', view: 'hkView', goal: 'hkGoal', admin: 'hkAdmin', area: 'hkArea' };
+const KEY = { pass: 'hkPass', name: 'hkName', queue: 'hkQueue', cfg: 'hkCfg', view: 'hkView', goal: 'hkGoal', admin: 'hkAdmin', area: 'hkArea', stats: 'hkStats', today: 'hkToday' };
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
@@ -23,7 +23,7 @@ function api(fn, ...args) {
     .catch(() => { throw new Error('通信できません（電波を確認してください）'); })
     .then(r => r.json())
     .then(r => {
-      if (r.auth) { const had = !!store.get(KEY.pass, ''); store.del(KEY.pass); showPass(had ? '合言葉が違います（変わったかもしれません）' : ''); throw new Error('合言葉を入れてください'); }
+      if (r.auth) { const had = !!store.get(KEY.pass, ''); store.del(KEY.pass); store.del(KEY.stats); showPass(had ? '合言葉が違います（変わったかもしれません）' : ''); throw new Error('合言葉を入れてください'); }
       if (r.adminAuth) { const had = isAdmin(); store.del(KEY.admin); setAdminUI(); if (adminOnly()) { me = ''; store.del(KEY.name); showNames(); } if (view === 'admin') drawAdmin(had ? '管理者の合言葉が違います（変わったかもしれません）' : ''); throw new Error('管理者だけができます'); }
       if (r.error) throw new Error(r.error);
       return r.result;
@@ -122,9 +122,14 @@ function start() {
   // 管理者のみ：カウンターは出さない
   document.body.classList.toggle('admin-only', adminOnly());
   $('meTop').textContent = adminOnly() ? '管理者' : me; $('meSide').textContent = adminOnly() ? '管理者' : me + ' さん';
+  // 前に見た今日の数字をすぐ出す（すぐ後に新しい数字に替わる）
+  const t = store.get(KEY.today, null);
+  sent = t && t.date === todayKey() && t.name === me ? t.c : {};
   setupCounter();
   go(VIEWS.some(x => x[0] === view) ? view : 'counter');
   flush();
+  // ほかの画面の分も先に読んでおく（開いたときに待たせない）
+  setTimeout(() => { if (view !== 'cust') loadCust(); if (view !== 'rank' && view !== 'kpi') loadStats(); }, 2000);
 }
 
 // ===== カウンター =====
@@ -237,14 +242,26 @@ function flush() {
   sending = true;
   const batch = queue.slice(0, 50);
   api('addRecords', batch).then(r => {
-    sending = false;
+    sending = false; recNo++;
+    // 送れた分は「送った数」に移す（数え直しを待つ間に数字が減って見えないように）
+    batch.filter(q => r.ids.includes(q.id) && q.name === me && sameDay(q.ts)).forEach(q => addSent(q));
     queue = queue.filter(q => !r.ids.includes(q.id));
-    saveQueue();
+    saveQueue(); saveToday();
     statsAt = 0; custAt = 0;
-    loadToday();
+    render();
     if (queue.length) flush();
-  }, () => { sending = false; render(); });
+    recountIf();
+  }, () => { sending = false; render(); if (navigator.onLine) setTimeout(flush, 5000); });
 }
+// recNo：送信・取り消しのたびに増やす。その前に頼んだ数え直しの返事は古いので使わない
+let recNo = 0, recount = false;
+function recountIf() { if (recount && !sending) { recount = false; loadToday(); } }
+function addSent(q) {
+  sent = Object.assign({}, sent, { products: Object.assign({}, sent.products) });
+  sent[q.result] = (sent[q.result] || 0) + 1;
+  if (q.product) sent.products[q.product] = (sent.products[q.product] || 0) + 1;
+}
+const saveToday = () => store.set(KEY.today, { date: todayKey(), name: me, c: sent });
 setInterval(flush, 20000);
 window.addEventListener('online', flush);
 window.addEventListener('offline', render);
@@ -254,9 +271,11 @@ $('undo').onclick = () => ask('直前の記録を取り消しますか？（獲�
   const i = queue.map(q => q.name).lastIndexOf(me);
   if (i >= 0) { queue.splice(i, 1); saveQueue(); render(); $('msg').textContent = '取り消しました（未送信の分）'; return; }
   if (!navigator.onLine) { $('msg').textContent = '電波がない時は、送信済みの記録は取り消せません'; return; }
-  setBusy(true, '取り消し中…');
-  api('undoLast', me).then(c => { setBusy(false); sent = c; statsAt = 0; custAt = 0; render(); $('msg').textContent = '取り消しました'; },
-    e => { setBusy(false); $('msg').textContent = 'エラー: ' + e.message; });
+  if (sending) { $('msg').textContent = '送信中です。少し待ってからもう一度押してください'; return; }
+  // 画面は止めない。その間に押した記録はスマホにためて、取り消しが終わってから送る（新しい方を消さないため）
+  const who = me, end = t => { sending = false; $('undo').disabled = false; $('msg').textContent = t; render(); flush(); recountIf(); };
+  sending = true; $('undo').disabled = true; $('msg').textContent = '取り消しています…（続けて押せます）';
+  api('undoLast', who).then(c => { recNo++; if (who === me) { sent = c; saveToday(); } statsAt = 0; custAt = 0; end('取り消しました'); }, e => end('エラー: ' + e.message));
 });
 
 function setBusy(on, text) {
@@ -267,15 +286,18 @@ function setBusy(on, text) {
 
 function loadToday() {
   render();
-  const who = me;
+  const who = me, no = recNo;
   api('getToday', who).then(c => {
     if (who !== me) return;
-    sent = c;
+    // 頼んだ後に記録が動いたときは、数はスマホの方を使い、落ち着いてから数え直す
+    if (no !== recNo || sending) { c = Object.assign({}, sent, { goal: c.goal }); recount = true; }
+    sent = c; saveToday();
     // 今日の目標：シートにあればそれを使う（別のスマホで入れた分も）。まだ送れていない分があれば送る
     const g = myGoal();
     if (c.goal && (!g || g.sent)) saveGoal(c.goal.visit, c.goal.won, true);
     else if (g && !g.sent) sendGoal();
     render();
+    recountIf();
     if (!myGoal()) openGoal(true);
   }, () => { if (!myGoal()) openGoal(true); });
 }
@@ -356,9 +378,10 @@ const isOpen = c => !!c.done && !isCancel(c);
 function loadCust(force) {
   fillFilters();
   if (!force && Date.now() - custAt < 60000) return drawCust();
-  if (!cust.length) $('custBody').innerHTML = '<div class="loading">読み込み中…</div>';
+  if (cust.length) drawCust();
+  else $('custBody').innerHTML = '<div class="loading">読み込み中…</div>';
   api('custList').then(r => { cust = r; custAt = Date.now(); drawCust(); },
-    e => { $('custBody').innerHTML = '<div class="empty">読み込めませんでした：' + esc(e.message) + '</div>'; });
+    e => { if (cust.length) { if (view === 'cust') toast(e.message); } else $('custBody').innerHTML = '<div class="empty">読み込めませんでした：' + esc(e.message) + '</div>'; });
 }
 
 let filled = false;
@@ -446,14 +469,14 @@ $('cbOk').onclick = () => {
 };
 
 // ===== 集計（ランキング・KPI） =====
-let S = null, statsAt = 0, rankP = 'month', kpiMode = 'all', kpiWho = '', kpiUnit = 'month', kpiOff = 0;
+let S = (x => x && x.today === todayKey() ? x : null)(store.get(KEY.stats, null)), statsAt = 0, rankP = 'month', kpiMode = 'all', kpiWho = '', kpiUnit = 'month', kpiOff = 0;
 const RI = r => S.results.indexOf(r);
 
 function loadStats(force) {
   if (S && !force && Date.now() - statsAt < 60000) return drawStats();
   if (S) drawStats();
-  api('stats').then(r => { S = r; statsAt = Date.now(); drawStats(); },
-    e => { const m = '<div class="empty">読み込めませんでした：' + esc(e.message) + '</div>'; if (!S) { $('rankBody').innerHTML = m; $('kpiBody').innerHTML = m; } else toast(e.message); });
+  api('stats').then(r => { S = r; statsAt = Date.now(); store.set(KEY.stats, r); drawStats(); },
+    e => { const m = '<div class="empty">読み込めませんでした：' + esc(e.message) + '</div>'; if (!S) { $('rankBody').innerHTML = m; $('kpiBody').innerHTML = m; } else if (view === 'rank' || view === 'kpi') toast(e.message); });
 }
 function drawStats() { if (view === 'rank') drawRank(); if (view === 'kpi') drawKpi(); }
 
@@ -706,12 +729,13 @@ function drawAdmin(msg) {
   box.querySelectorAll('[data-at]').forEach(b => b.onclick = () => { adminTab = b.dataset.at; drawAdmin(); });
   $('adminOut').onclick = () => ask('このスマホ・パソコンの管理者をやめますか？').then(ok => { if (!ok) return; store.del(KEY.admin); setAdminUI(); if (adminOnly()) { me = ''; store.del(KEY.name); showNames(); } else drawAdmin(); });
   const fail = e => { if ($('adminPane')) $('adminPane').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; };
-  if (adminTab === 'today') api('todayBoard').then(drawBoard, fail);
+  if (adminTab === 'today') { if (lastBoard) drawBoard(lastBoard); api('todayBoard').then(r => { lastBoard = r; drawBoard(r); }, fail); }
   if (adminTab === 'members') api('memberList').then(drawMembers, fail);
   if (adminTab === 'goals') api('goalsGet').then(drawGoals, fail);
 }
 
-// 全員の今日の目標と進み具合
+// 全員の今日の目標と進み具合（前に見た分をすぐ出し、新しいものが届いたら替える）
+let lastBoard = null;
 function drawBoard(r) {
   const p = $('adminPane'); if (!p || adminTab !== 'today') return;
   const set = r.rows.filter(x => x.goal).length, done = r.rows.filter(x => x.goal && x.visit >= x.goal.visit && x.won >= x.goal.won).length;
@@ -787,4 +811,15 @@ else {
 }
 
 // 画面をスマホに保存しておく（電波が弱くても開ける）
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+// 画面は保存したものをすぐ出すので、新しい版が入ったら、次にアプリに戻ってきたときに開き直す（入力中・未送信の間はしない）
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  let fresh = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { fresh = had; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (fresh && !sending && !queue.length && !document.querySelector('.open') && view !== 'admin' && $('login').hidden) return location.reload();
+    navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {});
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}

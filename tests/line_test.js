@@ -183,6 +183,51 @@ test('訪問の送信：全データの読み直しは、書き込みを終え�
   try { eq(visitPush([]), { ids: [], data: { a: 1 } }, '返事'); eq(log, ['flush true', 'pull false'], '順番'); }
   finally { [visitSheet_, visitUpsert_, visitPull, visitClear_, SpreadsheetApp.flush] = f; }
 });
+test('速さ：獲得と取り消しで、本体を開くのは1回・活動ログを大きく読むのも1回', () => {
+  const open = SpreadsheetApp.openById, range = Sheet.prototype.getRange; let opens = 0, reads = 0;
+  for (let i = 0; i < 5; i++) sheets['活動ログ'].rows.push([new Date(), dayOf_(new Date()), '見本 二郎', '不在', 'o' + i, '', '大阪']);
+  goal('見本 一郎', 2);
+  SpreadsheetApp.openById = id => { if (id === 's') opens++; return book; };
+  Sheet.prototype.getRange = function (r, c, h, w) { const R = range.call(this, r, c, h, w), g = R.getValues; if (this === sheets['活動ログ']) R.getValues = () => { reads++; return g(); }; return R; };
+  try {
+    addRecords([rec('a', '見本 一郎')]); eq([opens, reads, sent.length], [1, 1, 1], '獲得');
+    eq(msgs(0)[0].text, '🎉【獲得｜大阪】🎉\n{m0}　au光　今日1件目\n\n【今日の目標まで】\n■ 大阪\n見本 一郎　あと1件（1／2）\n見本 二郎　目標なし（0件）\n大阪計　あと1件（1／2）', '文');
+    opens = reads = 0; undoLast('見本 一郎'); eq([opens, reads, sent.length], [1, 1, 2], '取り消し');
+    eq(msgs(1)[0].text.split('\n')[1], '{m0}　au光を1件取り消しました。今日0件', '取り消しの文');
+  } finally { SpreadsheetApp.openById = open; Sheet.prototype.getRange = range; }
+});
+test('訪問の一時保存：2回目は保存から・こわれていたらシートから・圧縮できなくても返事する', () => {
+  const f = [visitSheet_, CacheService.getScriptCache], keep = {}; let reads = 0;
+  visitSheet_ = () => { reads++; return new Sheet([Array(10).fill('h')]); };
+  CacheService.getScriptCache = () => ({ get: k => keep[k] || null, put: (k, v) => { keep[k] = v; } });
+  Object.assign(Utilities, { newBlob: s => s, gzip: s => ({ getBytes: () => s }), base64Encode: s => 'z' + s, base64Decode: s => s.slice(1), ungzip: s => ({ getDataAsString: () => s }) });
+  try {
+    keep.visitVer = 'v'; const a = visitPull(), n1 = reads; eq(visitPull(), a, '同じ中身'); eq(reads, n1, '2回目はシートを読まない');
+    keep.visit_v = 'こわれた'; eq(visitPull(), a, 'こわれていても返る'); eq(reads, n1 * 2, '読み直す');
+    delete keep.visit_v; Utilities.gzip = () => { throw new Error('x'); }; eq(visitPull(), a, '圧縮できない');
+  } finally { [visitSheet_, CacheService.getScriptCache] = f; ['newBlob', 'gzip', 'base64Encode', 'base64Decode', 'ungzip'].forEach(k => delete Utilities[k]); }
+});
+test('訪問の版：同じなら送り直さない・ほかの人が書いたら全部返す', () => {
+  const f = [visitSheet_, visitUpsert_, CacheService.getScriptCache], keep = {};
+  const s = new Sheet([Array(10).fill('h')]); visitSheet_ = () => s; visitUpsert_ = () => () => {};
+  CacheService.getScriptCache = () => ({ get: k => keep[k] || null, put: (k, v) => { keep[k] = v; } });
+  try {
+    const a = visitPull(''); eq(!!a.ver && Array.isArray(a.recs), true, '初めは全部');
+    eq(visitPull(a.ver), { ver: a.ver, same: true }, '同じ版');
+    const b = visitPush([{ op: 'x', id: '1', name: '見本 一郎' }], a.ver); eq([b.ids, b.data, !!b.ver && b.ver !== a.ver], [['1'], undefined, true], '自分だけ');
+    eq(visitPull(b.ver).same, true, '書いた後の版');
+    const c = visitPush([], a.ver); eq([c.ver, !!c.data.ver && !!c.data.recs], [undefined, true], 'ほかの人が書いた後');
+    eq(!!visitPull(b.ver).recs, true, '古い版には全部'); eq(!!visitPush([]).data, true, '古い画面には全部');
+  } finally { [visitSheet_, visitUpsert_, CacheService.getScriptCache] = f; }
+});
+test('今日の分の読み方：後ろだけ・今日の分が多い日や前の日の分が混ざっても漏れない', () => {
+  const L = sheets['活動ログ'], today = dayOf_(new Date()), old = dayOf_(new Date(Date.now() - 86400000));
+  const add = (n, d) => { for (let i = 0; i < n; i++) L.rows.push([new Date(), d, '見本 二郎', '不在', 'z' + L.rows.length, '', '大阪']); };
+  add(3000, old); add(5, today); eq([todayRows_(L).rows.length, getToday('見本 二郎')['不在']], [1000, 5], '少ない日');
+  add(1500, today); eq(getToday('見本 二郎')['不在'], 1505, '1000件を超えた日');
+  L.rows.length = 1; add(1500, old); add(30, today); add(20, old); add(990, today); eq(getToday('見本 二郎')['不在'], 1020, '混ざった日');
+  undoLast('見本 二郎'); eq([L.rows.length, getToday('見本 二郎')['不在']], [2540, 1019], '取り消しは最後の1行だけ');
+});
 test('自動実行は2つだけ', () => { lineTriggers(); lineTriggers(); eq(triggers.map(t => [t.fn, t.hour]), [['lineTomorrow', 18], ['lineToday', 7]], '時刻'); });
 print(ng ? 'NG ' + ng + '件' : 'OK（' + n + '個）');
 if (ng) quit(1);

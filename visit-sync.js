@@ -137,14 +137,19 @@
     return ops;
   }
 
+  // 持っている版（ver）を伝え、ほかの人の分が増えていなければ全部は受け取らない（200KB以上あるため）
+  // シートを直接直した分も入るように、5分に1回は全部受け取る
+  let ver = '', verAt = 0;
   function flush() {
     if (sending || !navigator.onLine) return;
     sending = true;
-    const batch = queue.slice(0, 200);
-    (batch.length ? api('visitPush', batch) : api('visitPull').then(d => ({ ids: [], data: d })))
+    const batch = queue.slice(0, 200), have = Date.now() - verAt < 300000 ? ver : '';
+    (batch.length ? api('visitPush', batch, have) : api('visitPull', have).then(d => d.same ? { ver: d.ver } : { data: d }))
       .then(r => {
         const done = new Set(r.ids || []);
         queue = queue.filter(p => !done.has(p.id)); set(K.q, queue);
+        if (!r.data) { ver = r.ver; return; } // 画面の分がそのまま最新
+        ver = r.data.ver || ''; verAt = Date.now();
         const o = fromServer(r.data); queue.forEach(p => applyOp(o, p));
         // 入力中・部屋を開いている間は画面を作り直さない（あとで）
         if (JSON.stringify(o) !== JSON.stringify(live)) { fill(o); waiting = !(onData && onData()); }
@@ -161,7 +166,9 @@
       prev[n] = clone(v); set(K.state, prev);
       if (!ops.length) return;
       queue = queue.concat(ops); set(K.q, queue);
-      flush(); flushCounter();
+      // カウンターの分（獲得なら LINE の通知も）を先に送る。同時に送ると、書き込みの順番待ちで通知が遅れる
+      if (get(K.counter, []).some(p => p.from === 'visit' && p.result === '獲得')) { flushCounter(); setTimeout(flush, 1500); }
+      else { flush(); flushCounter(); }
     },
     me: me, id: uid, counted: counted, products: () => cfg().products || [],
     admin: () => !!get(K.admin, ''),
@@ -170,6 +177,7 @@
     start(redraw) {
       onData = redraw; flush(); flushCounter();
       setInterval(() => { if (!document.hidden) { if (waiting && onData) waiting = !onData(); flush(); flushCounter(); } }, 30000);
+      addEventListener('pagehide', () => { if (queue.length) flush(); });
       addEventListener('online', () => { flush(); flushCounter(); });
       document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
     },

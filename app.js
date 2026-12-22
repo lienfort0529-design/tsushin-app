@@ -738,7 +738,7 @@ function drawMembers(list) {
     '<button class="okbtn small ms">保存</button></div>';
   p.innerHTML = '<div class="card"><h2>メンバーを追加</h2><div class="madd"><input type="text" id="nmName" placeholder="名前（例：山田太郎）">' +
     '<div class="mg"><label>訪問' + num('', '').replace('class=""', 'id="nmV"') + '</label><label>獲得' + num('', '').replace('class=""', 'id="nmW"') + '</label><label>開通' + num('', '').replace('class=""', 'id="nmO"') + '</label>' + areaSel('id="nmA"', '') + '</div>' +
-    '<button class="okbtn" id="nmAdd">追加</button></div><p class="sub" style="margin:8px 0 0">数字は月の目標（空でもよい）。エリアを選ぶと、ランキング・KPIの大阪／名古屋に出ます（なしは全体だけ）。追加した人は在籍になり、次にアプリを開いたときから名前に出ます。</p></div>' +
+    '<button class="okbtn" id="nmAdd">追加</button></div><p class="sub" style="margin:8px 0 0">数字は月の目標（空でもよい）。エリアを選ぶと、ランキング・KPIの' + esc((cfg.areas || []).join('／')) + 'に出ます（なしは全体だけ）。追加した人は在籍になり、次にアプリを開いたときから名前に出ます。</p></div>' +
     '<div class="card" style="margin-top:12px"><h2>メンバー</h2><p class="sub" style="margin:-6px 0 4px">在籍を外すとアプリに出なくなります（記録は残る）。名前は変えられません</p>' + list.map(row).join('') + '</div>';
   const after = l => { toast('保存しました'); statsAt = 0; api('appConfig').then(c => { saveCfg(c); built = false; filled = false; }, () => {}); drawMembers(l); };
   $('nmAdd').onclick = () => {

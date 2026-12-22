@@ -8,15 +8,15 @@ const MEMBER_SHEET = 'メンバー', LOG_SHEET = '活動ログ', APP_SHEET = '�
 const GOAL_SHEET = '目標', KPI_ALL_SHEET = 'KPI一覧', KPI_ONE_SHEET = 'KPI個人', DAY_GOAL_SHEET = '日の目標';
 // 数式の中でのシート名
 const M_ = "'" + MEMBER_SHEET + "'", L_ = "'" + LOG_SHEET + "'", A_ = "'" + APP_SHEET + "'", P_ = "'" + PRODUCT_SHEET + "'", G_ = "'" + GOAL_SHEET + "'";
-// エリア（2026-11-18〜）：顧客進捗はエリアごとのシート、活動ログは G列「エリア」。集計のシートは「全体／大阪／名古屋」で切り替える
-const AREAS = ['大阪', '名古屋'];
+// エリア（2026-11-18〜）：顧客進捗はエリアごとのシート、活動ログは G列「エリア」。集計のシートは「全体／大阪／名古屋／中国」で切り替える（中国は 2026-12-22〜）
+const AREAS = ['大阪', '名古屋', '中国'];
 const APP_SHEETS = AREAS.map(a => APP_SHEET + '（' + a + '）');
 const appSheetOf_ = area => APP_SHEETS[Math.max(0, AREAS.indexOf(area))];
-// 別のスプレッドシートに置くエリア（見られる人を限るため。2026-11-18〜 名古屋、2026-11-21〜 大阪）。エリアごとに1ファイル
+// 別のスプレッドシートに置くエリア（見られる人を限るため。2026-11-18〜 名古屋、2026-11-21〜 大阪、2026-12-22〜 中国）。エリアごとに1ファイル
 // そのファイルの ID はスクリプト プロパティ（BOOK_PROPS）。ファイル名は「通信インフラ事業（エリア）」
 // 元のスプレッドシートの集計（個人成績・ランキング・KPI）では、別ファイルのエリアの開通・前確NGは数えない（アプリの集計では数える）
-const EXTERNAL_AREAS = ['名古屋', '大阪'];
-const BOOK_PROPS = { '名古屋': 'NAGOYA_BOOK_ID', '大阪': 'OSAKA_BOOK_ID' };
+const EXTERNAL_AREAS = ['名古屋', '大阪', '中国'];
+const BOOK_PROPS = { '名古屋': 'NAGOYA_BOOK_ID', '大阪': 'OSAKA_BOOK_ID', '中国': 'CHUGOKU_BOOK_ID' };
 const bookName_ = area => '通信インフラ事業（' + area + '）';
 const LOCAL_AREAS = AREAS.filter(a => !EXTERNAL_AREAS.includes(a));
 // そのエリアの顧客進捗シート（別ファイルのエリアはそのファイルから。まだ移していなければ元のファイル）
@@ -39,7 +39,7 @@ const ENTRY_STATUS = ['エントリー済み', 'エントリー前キャンセ�
 const LINE_STATUS = ['有効', '手続中', '申込取消', '値なし'];
 // 開通に数えないもの：契約ステータス「申込取消」、エントリーステータスのキャンセル系
 const CANCEL_ENTRY = ['エントリー前キャンセル', 'キャンセル依頼', 'キャンセル依頼済'];
-// メンバーの列：A名前 B在籍 C月の訪問目標 D月の獲得目標 E月の開通目標 Fエリア（大阪／名古屋。空ならランキング・KPIの「全体」だけに出る）
+// メンバーの列：A名前 B在籍 C月の訪問目標 D月の獲得目標 E月の開通目標 Fエリア（大阪／名古屋／中国。空ならランキング・KPIの「全体」だけに出る）
 // 目標シート：B2チームの月の獲得目標 B3チームの月の開通目標 B6対面率 B7提案率 B8成約率の目標
 const MEDAL = { '🥇': '#fff4c2', '🥈': '#eceff3', '🥉': '#f8e3d0' };
 
@@ -199,6 +199,8 @@ function upgradeKentou() {
 // 集計のシートを作り直す（別ファイルのエリアの開通・前確NGはこのファイルでは数えない）
 function migrateNagoya() { migrateArea_('名古屋'); }
 function migrateOsaka() { migrateArea_('大阪'); }
+// 中国（2026-12-22〜）：最初からファイルを分けるので、移す行はない。「通信インフラ事業（中国）」を作り、集計のシートとメンバーのエリアの選択肢を新しくする
+function migrateChugoku() { migrateArea_('中国'); }
 
 function migrateArea_(area) {
   const ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties(), done = [];
@@ -247,6 +249,9 @@ function migrateArea_(area) {
   setupKpiAll_(ss.insertSheet(KPI_ALL_SHEET));
   setupKpiOne_(ss.insertSheet(KPI_ONE_SHEET));
   done.push('個人成績・ランキング・KPIを作り直し');
+  // メンバーのF列の選択肢を今のエリアにそろえる（エリアを足したとき用）
+  const mem = ss.getSheetByName(MEMBER_SHEET);
+  if (mem && mem.getRange('F1').getValue() === 'エリア') mem.getRange('F2:F101').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(AREAS, true).setAllowInvalid(false).build());
   orderSheets_(ss);
   clearStats_();
   Logger.log(done.join(' / '));
